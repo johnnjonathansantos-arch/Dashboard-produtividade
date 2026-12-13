@@ -382,6 +382,9 @@ function drawVBarChart(canvasId, items) {
 function animateCounter(elementId, targetValue, duration = 800) {
   const element = document.getElementById(elementId);
   if (!element) return;
+  // Sem mudança de valor, não reanima (evita flicker em re-renders redundantes, ex.: resize mobile)
+  if (element._counterTarget === String(targetValue) && !element._counterRaf) return;
+  element._counterTarget = String(targetValue);
   if (element._counterRaf) cancelAnimationFrame(element._counterRaf);
   const startTime     = performance.now();
   const isFloat       = typeof targetValue === 'string' && targetValue.includes('.');
@@ -395,6 +398,7 @@ function animateCounter(elementId, targetValue, duration = 800) {
       ? (numericTarget * ease).toFixed(1)
       : Math.floor(numericTarget * ease);
     if (progress < 1) element._counterRaf = requestAnimationFrame(animate);
+    else element._counterRaf = null;
   }
   if (!isFinite(numericTarget)) { element.textContent = '—'; return; }
   element._counterRaf = requestAnimationFrame(animate);
@@ -403,6 +407,8 @@ function animateCounter(elementId, targetValue, duration = 800) {
 function animateValueUpdate(elementId, newValue) {
   const el = document.getElementById(elementId);
   if (!el) return;
+  if (el._valueAtual === String(newValue)) return; // mesmo valor: nada a atualizar
+  el._valueAtual = String(newValue);
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     el.textContent = newValue;
     return;
@@ -1854,8 +1860,14 @@ requestAnimationFrame(() => {
   popularSeletorComparacao();
 });
 
-// Reavalia ao redimensionar (topbar pode mudar de altura em telas menores)
+// Reavalia ao redimensionar — SOMENTE quando a LARGURA muda.
+// No celular, a barra de endereço do navegador aparece/some ao rolar e
+// tocar, disparando resize só de altura; re-renderizar nesses casos fazia
+// os KPIs reanimarem a cada toque (bug reportado em 13/12/2026).
+let _ultimaLarguraJanela = window.innerWidth;
 window.addEventListener('resize', () => {
+  if (window.innerWidth === _ultimaLarguraJanela) return; // só altura: ignora
+  _ultimaLarguraJanela = window.innerWidth;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     ajustarAlturaTopbar();
