@@ -15,128 +15,6 @@
    de JSZip ou SheetJS, extraindo apenas o que precisamos.
    ========================================================= */
 
-/**
- * Lê um ArrayBuffer de um arquivo .xlsx e retorna uma Promise
- * que resolve para um array de objetos { sheetName, rows }
- * onde cada row é um array de strings (valores das células).
- *
- * Estratégia: descompacta o ZIP manualmente buscando as entradas
- * xl/worksheets/sheet*.xml e xl/sharedStrings.xml.
- */
-async function parseXlsx(buffer) {
-  // Verifica assinatura PK (ZIP)
-  const sig = new Uint8Array(buffer, 0, 4);
-  if (sig[0] !== 0x50 || sig[1] !== 0x4B) {
-    throw new Error('Arquivo não reconhecido como XLSX/ZIP válido.');
-  }
-
-  const entries = extractZipEntries(buffer);
-  const sharedStrings = parseSharedStrings(entries);
-  const sheets = [];
-
-  // Pega os arquivos de planilha em ordem numérica
-  const sheetEntries = Object.keys(entries)
-    .filter(k => k.match(/^xl\/worksheets\/sheet\d+\.xml$/i))
-    .sort((a, b) => {
-      const na = parseInt(a.match(/\d+/)?.[0] || '0');
-      const nb = parseInt(b.match(/\d+/)?.[0] || '0');
-      return na - nb;
-    });
-
-  for (const key of sheetEntries) {
-    const xml  = entries[key];
-    const rows = parseSheetXml(xml, sharedStrings);
-    sheets.push({ sheetName: key, rows });
-  }
-
-  return sheets;
-}
-
-/* ---------- Extração de entradas ZIP ---------- */
-
-function extractZipEntries(buffer) {
-  const bytes  = new Uint8Array(buffer);
-  const entries = {};
-  let offset   = 0;
-
-  while (offset < bytes.length - 4) {
-    // Localiza assinatura de entrada local: PK\x03\x04
-    if (bytes[offset] === 0x50 && bytes[offset+1] === 0x4B &&
-        bytes[offset+2] === 0x03 && bytes[offset+3] === 0x04) {
-
-      const comprMethod = bytes[offset+8]  | (bytes[offset+9]  << 8);
-      const compSize    = bytes[offset+18] | (bytes[offset+19] << 8) | (bytes[offset+20] << 16) | (bytes[offset+21] << 24);
-      const uncompSize  = bytes[offset+22] | (bytes[offset+23] << 8) | (bytes[offset+24] << 16) | (bytes[offset+25] << 24);
-      const nameLen     = bytes[offset+26] | (bytes[offset+27] << 8);
-      const extraLen    = bytes[offset+28] | (bytes[offset+29] << 8);
-      const nameStart   = offset + 30;
-      const dataStart   = nameStart + nameLen + extraLen;
-
-      // Decodifica nome do arquivo
-      let name = '';
-      for (let i = nameStart; i < nameStart + nameLen; i++) name += String.fromCharCode(bytes[i]);
-      name = name.toLowerCase();
-
-      // Só processa entradas relevantes
-      if (name.match(/xl\/worksheets\/sheet\d+\.xml/) || name === 'xl/sharedstrings.xml') {
-        const compData = bytes.slice(dataStart, dataStart + compSize);
-        let text = '';
-        if (comprMethod === 0) {
-          // Sem compressão — decodifica direto
-          text = decodeUtf8Uint8(compData);
-        } else if (comprMethod === 8) {
-          // DEFLATE — usa DecompressionStream se disponível
-          text = decompressDeflate(compData, uncompSize);
-        }
-        if (text) entries[name] = text;
-      }
-
-      offset = dataStart + compSize;
-    } else {
-      offset++;
-    }
-  }
-  return entries;
-}
-
-function decodeUtf8Uint8(arr) {
-  try {
-    return new TextDecoder('utf-8').decode(arr);
-  } catch {
-    let out = '';
-    for (let i = 0; i < arr.length; i++) out += String.fromCharCode(arr[i]);
-    return out;
-  }
-}
-
-function decompressDeflate(compData, _uncompSize) {
-  // DecompressionStream (Chrome 80+, Firefox 113+, Edge 80+, Safari 16.4+)
-  // Dados DEFLATE brutos precisam de wrapper para DecompressionStream "deflate-raw"
-  if (typeof DecompressionStream !== 'undefined') {
-    try {
-      // Retorna uma Promise — mas como não podemos await aqui de forma síncrona,
-      // usamos um hack com XMLHttpRequest síncrono embutido em um blob URL.
-      // Alternativa mais segura: retornar string vazia e avisar ao usuário.
-      // Para compatibilidade ampla, usamos a estratégia de blob + sync XHR.
-      const blob = new Blob([compData]);
-      const url  = URL.createObjectURL(blob);
-      const xhr  = new XMLHttpRequest();
-      xhr.open('GET', url, false); // síncrono
-      xhr.responseType = 'arraybuffer';
-      xhr.send();
-      URL.revokeObjectURL(url);
-      if (xhr.status === 200) {
-        // Tenta DecompressionStream com um Reader síncrono emulado
-        // Como DecompressionStream é assíncrono, não podemos usá-lo aqui de forma
-        // verdadeiramente síncrona. Usamos a abordagem de pré-processamento
-        // indicada abaixo no parseXlsx assíncrono.
-      }
-    } catch {}
-  }
-  // Fallback: retorna string vazia (processado de forma assíncrona em parseXlsx)
-  return '';
-}
-
 /** Versão assíncrona real do DEFLATE usando DecompressionStream. */
 async function decompressDeflateAsync(compData) {
   if (typeof DecompressionStream === 'undefined') {
@@ -158,6 +36,11 @@ async function decompressDeflateAsync(compData) {
   let off = 0;
   for (const c of chunks) { merged.set(c, off); off += c.length; }
   return new TextDecoder('utf-8').decode(merged);
+}
+
+/** Decodifica bytes UTF-8 (entradas ZIP sem compressão). */
+function decodeUtf8Uint8(bytes) {
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 /** Versão assíncrona correta do parseXlsx. */
@@ -202,36 +85,68 @@ async function parseXlsxAsync(buffer) {
   return sheets;
 }
 
-/** Extrai entradas ZIP retornando metadados + dados brutos (sem descomprimir). */
+/** Extrai entradas ZIP retornando metadados + dados brutos (sem descomprimir).
+ *  Lê o diretório central do ZIP (tamanhos confiáveis mesmo quando o cabeçalho
+ *  local usa data descriptor com tamanhos zerados); cai para varredura local
+ *  se o diretório central não for encontrado. */
 function extractZipEntriesRaw(buffer) {
   const bytes  = new Uint8Array(buffer);
   const result = {};
-  let offset   = 0;
+  const wanted = name => /xl\/worksheets\/sheet\d+\.xml/.test(name) || name === 'xl/sharedstrings.xml';
+  const u16 = o => bytes[o] | (bytes[o + 1] << 8);
+  const u32 = o => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
 
+  // Localiza o End of Central Directory (assinatura PK\x05\x06), do fim p/ o início.
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65536); i--) {
+    if (bytes[i] === 0x50 && bytes[i+1] === 0x4B && bytes[i+2] === 0x05 && bytes[i+3] === 0x06) { eocd = i; break; }
+  }
+
+  if (eocd >= 0) {
+    const total   = u16(eocd + 10);
+    let   offset  = u32(eocd + 16);
+    for (let n = 0; n < total && offset + 46 <= bytes.length; n++) {
+      if (!(bytes[offset] === 0x50 && bytes[offset+1] === 0x4B && bytes[offset+2] === 0x01 && bytes[offset+3] === 0x02)) break;
+      const comprMethod = u16(offset + 10);
+      const compSize    = u32(offset + 20);
+      const uncompSize  = u32(offset + 24);
+      const nameLen     = u16(offset + 28);
+      const extraLen    = u16(offset + 30);
+      const commentLen  = u16(offset + 32);
+      const localOffset = u32(offset + 42);
+      let name = '';
+      for (let i = 0; i < nameLen; i++) name += String.fromCharCode(bytes[offset + 46 + i]);
+      name = name.toLowerCase();
+      if (wanted(name) && localOffset + 30 <= bytes.length) {
+        const lNameLen  = u16(localOffset + 26);
+        const lExtraLen = u16(localOffset + 28);
+        const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+        result[name] = { comprMethod, compData: bytes.slice(dataStart, dataStart + compSize), uncompSize };
+      }
+      offset += 46 + nameLen + extraLen + commentLen;
+    }
+    if (Object.keys(result).length) return result;
+  }
+
+  // Fallback: varredura dos cabeçalhos locais.
+  let offset = 0;
   while (offset < bytes.length - 4) {
     if (bytes[offset] === 0x50 && bytes[offset+1] === 0x4B &&
         bytes[offset+2] === 0x03 && bytes[offset+3] === 0x04) {
-
-      const comprMethod = bytes[offset+8]  | (bytes[offset+9]  << 8);
-      const compSize    = (bytes[offset+18] | (bytes[offset+19] << 8) | (bytes[offset+20] << 16) | (bytes[offset+21] << 24)) >>> 0;
-      const uncompSize  = (bytes[offset+22] | (bytes[offset+23] << 8) | (bytes[offset+24] << 16) | (bytes[offset+25] << 24)) >>> 0;
-      const nameLen     = bytes[offset+26] | (bytes[offset+27] << 8);
-      const extraLen    = bytes[offset+28] | (bytes[offset+29] << 8);
+      const comprMethod = u16(offset + 8);
+      const compSize    = u32(offset + 18);
+      const uncompSize  = u32(offset + 22);
+      const nameLen     = u16(offset + 26);
+      const extraLen    = u16(offset + 28);
       const nameStart   = offset + 30;
       const dataStart   = nameStart + nameLen + extraLen;
-
       let name = '';
       for (let i = nameStart; i < nameStart + nameLen; i++) name += String.fromCharCode(bytes[i]);
       name = name.toLowerCase();
-
-      if (name.match(/xl\/worksheets\/sheet\d+\.xml/) || name === 'xl/sharedstrings.xml') {
-        result[name] = {
-          comprMethod,
-          compData: bytes.slice(dataStart, dataStart + compSize),
-          uncompSize
-        };
+      if (wanted(name) && compSize > 0) {
+        result[name] = { comprMethod, compData: bytes.slice(dataStart, dataStart + compSize), uncompSize };
       }
-
+      if (compSize === 0) break; // data descriptor sem diretório central: não dá p/ avançar com segurança
       offset = dataStart + compSize;
     } else {
       offset++;
@@ -290,7 +205,7 @@ function parseSheetXml(xml, sharedStrings) {
         val = (!isNaN(idx) && sharedStrings[idx] !== undefined) ? sharedStrings[idx] : val;
       } else if (type === 'inlineStr') {
         // String inline
-        const tM = inner.match(/<t>([^<]*)<\/t>/);
+        const tM = inner.match(/<t(?:\s[^>]*)?>([^<]*)<\/t>/);
         val = tM ? decodeXmlEntities(tM[1]) : '';
       } else {
         val = decodeXmlEntities(val);
@@ -315,12 +230,14 @@ function colRefToIndex(ref) {
 }
 
 function decodeXmlEntities(str) {
-  return str
-    .replace(/&amp;/g,  '&')
+  return String(str ?? '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g,          (_, d) => String.fromCodePoint(parseInt(d, 10)))
     .replace(/&lt;/g,   '<')
     .replace(/&gt;/g,   '>')
     .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g,  '&'); // por último, p/ não decodificar duas vezes (&amp;lt;)
 }
 
 /* ==========================================================
@@ -368,8 +285,12 @@ function mapearColunas(headerRow, mapping) {
   const result = {};
   const norm   = headerRow.map(c => (c || '').trim().toLowerCase());
   for (const [campo, aliases] of Object.entries(mapping)) {
-    const idx = norm.findIndex(c => aliases.some(a => c.includes(a)));
-    if (idx >= 0) result[campo] = idx;
+    // Aliases mais específicos primeiro (ex.: 'data início' antes de 'data'),
+    // para uma coluna genérica não roubar o campo de outra mais específica.
+    for (const alias of aliases) {
+      const idx = norm.findIndex(c => c.includes(alias));
+      if (idx >= 0) { result[campo] = idx; break; }
+    }
   }
   return result;
 }
@@ -409,7 +330,9 @@ function normalizeDataExcel(valor) {
     const dd = String(d.getUTCDate()).padStart(2, '0');
     const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
     const yy = d.getUTCFullYear();
-    return `${dd}/${mo}/${yy} 00:00`;
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mi = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${dd}/${mo}/${yy} ${hh}:${mi}`;
   }
 
   return null;
@@ -479,7 +402,8 @@ function normalizarRegistroJira(row, colMap, extrairClienteFn) {
   // sla: aceita número direto (minutos) OU texto "Xd Xh Xmin" / "Xh Xmin"
   let sla = null;
   if (slaRaw) {
-    const slaNum = parseFloat(slaRaw);
+    const slaNum = /^\d+(?:[.,]\d+)?$/.test(slaRaw.trim())
+      ? parseFloat(slaRaw.replace(',', '.')) : NaN;
     if (!isNaN(slaNum) && slaNum >= 0) {
       // Número direto — assume minutos
       sla = Math.round(slaNum);
@@ -527,7 +451,7 @@ function normalizarRegistroJira(row, colMap, extrairClienteFn) {
   }
 
   return {
-    ticket:  ticket || `IMP-${Date.now()}`,
+    ticket:  ticket || `IMP-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     titulo:  titulo || '',
     tipo:    tipo   || 'Solicitação de serviço',
     cliente,
@@ -558,11 +482,11 @@ function normalizarRegistroMulti(row, colMap) {
 
   const data            = normalizeDataExcel(dataRaw) || '';
   const dataFinalizacao = normalizeDataExcel(dataFimRaw) || '';
-  const avalNum         = parseFloat(avaliacaoRaw);
+  const avalNum         = parseFloat(String(avaliacaoRaw).replace(',', '.'));
   const avaliacao       = !isNaN(avalNum) && avalNum >= 0 && avalNum <= 10 ? avalNum : null;
 
   return {
-    protocolo:       protocolo || `M${Date.now()}`,
+    protocolo:       protocolo || `M${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     motivo:          motivo    || 'Resolução de dúvida',
     nome:            nome      || '',
     data:            data      || '',
@@ -633,8 +557,8 @@ importFileInput.addEventListener('change', (e) => {
   if (!file) return;
 
   const ext = file.name.split('.').pop().toLowerCase();
-  if (!['xlsx', 'xls'].includes(ext)) {
-    setImportStatus('Formato não suportado. Use arquivos .xlsx ou .xls.', 'error');
+  if (ext !== 'xlsx') {
+    setImportStatus('Formato não suportado. Use arquivos .xlsx (o formato antigo .xls não é lido).', 'error');
     btnImportar.disabled = true;
     _arquivoSelecionado  = null;
     return;
@@ -651,177 +575,274 @@ importFileInput.addEventListener('change', (e) => {
   _arquivoSelecionado  = file;
   importFileLabel.textContent = file.name;
   btnImportar.disabled = false;
-  setImportStatus('Arquivo selecionado. Clique em "Importar dados" para processar.', 'warn');
+  _limparPreviewImportacao();
+  setImportStatus('Arquivo selecionado. Clique em "Pré-visualizar importação" para conferir antes de gravar.', 'warn');
 });
 
-// Executa a importação
+/* ==========================================================
+   IMPORTAÇÃO GUIADA: analisar → pré-visualizar → confirmar
+   A análise NÃO grava nada: detecta formato, normaliza,
+   separa duplicados e linhas ignoradas (com motivo) e mostra
+   uma prévia. Só o botão "Confirmar importação" grava.
+   ========================================================== */
+
+const MAPA_COLUNAS_JIRA = {
+  ticket:  ['ticket', 'key', 'issue', 'sac'],
+  titulo:  ['título', 'titulo', 'summary', 'resumo', 'assunto'],
+  tipo:    ['tipo', 'type', 'issuetype'],
+  status:  ['status'],
+  criado:  ['criado', 'created', 'abertura', 'data de criação', 'data criação',
+            'data abertura', 'creation', 'dt criação', 'dt_criacao'],
+  limite:  ['limite', 'due', 'prazo', 'deadline', 'data limite', 'dt limite'],
+  classe:  ['classe', 'class', 'priority', 'prioridade', 'classificação',
+            'classif', 'classificacao comercial', 'class. comercial'],
+  sla:     ['[sla] - tempo solução', '[sla] - tempo de solução', 'sla - tempo solução',
+            'tempo solução', 'tempo de solução', 'sla', 'tempo sla'],
+  cliente: ['cliente', 'client', 'laboratório', 'lab']
+};
+
+const MAPA_COLUNAS_MULTI = {
+  protocolo:  ['protocolo', 'protocol', 'id', 'número', 'numero'],
+  motivo:     ['motivo', 'reason', 'assunto', 'subject', 'tipo'],
+  nome:       ['nome', 'name', 'cliente', 'client', 'contato', 'contact'],
+  data:       ['data início', 'data de início', 'data inicio', 'data abertura',
+               'inicio', 'início', 'data', 'created', 'start', 'dt inicio', 'dt_inicio'],
+  datafim:    ['data encerramento', 'data finalização', 'data finalizacao',
+               'encerramento', 'finalização', 'finalizacao', 'fim', 'end',
+               'dt encerramento', 'dt_encerramento'],
+  avaliacao:  ['avaliação', 'avaliacao', 'nota', 'score', 'nps', 'rating',
+               'nota de avaliação', 'nota de avaliacao']
+};
+
+/**
+ * Analisa o arquivo sem gravar nada.
+ * @returns {{origem:string, unicos:Array, duplicados:Array,
+ *            ignoradas:Array<{linha:string,motivo:string}>,
+ *            linhasVazias:number, avisos:string[], mesDetectado:string}}
+ */
+async function analisarArquivoImportacao(file, origem, mesRef) {
+  const buffer = await file.arrayBuffer();
+  const sheets = await parseXlsxAsync(buffer);
+  if (!sheets.length) throw new Error('Nenhuma planilha encontrada no arquivo.');
+
+  const registros = [];
+  const ignoradas = [];
+  const avisos = [];
+  let linhasVazias = 0;
+
+  for (const sheet of sheets) {
+    const { rows } = sheet;
+    if (!rows.length) continue;
+    const nomeAba = sheet.sheetName.replace(/^xl\/worksheets\//, '').replace(/\.xml$/, '');
+
+    let headerIdx = origem === 'jira' ? detectarFormatoJira(rows) : detectarFormatoMulti(rows);
+    if (headerIdx < 0) {
+      headerIdx = 0;
+      avisos.push(`Aba ${nomeAba}: cabeçalho ${origem === 'jira' ? 'Jira' : 'Multi'} não reconhecido; usando a primeira linha como cabeçalho.`);
+    }
+    const colMap = mapearColunas(rows[headerIdx],
+      origem === 'jira' ? MAPA_COLUNAS_JIRA : MAPA_COLUNAS_MULTI);
+
+    for (let i = headerIdx + 1; i < rows.length; i++) {
+      if (rows[i].every(c => !c)) { linhasVazias++; continue; }
+      const reg = origem === 'jira'
+        ? normalizarRegistroJira(rows[i], colMap, _extrairClienteJiraFn)
+        : normalizarRegistroMulti(rows[i], colMap);
+      if (reg) {
+        registros.push(reg);
+      } else {
+        ignoradas.push({
+          linha: `${nomeAba}, linha ${i + 1}`,
+          motivo: origem === 'jira'
+            ? 'sem ticket e sem título'
+            : 'sem protocolo e sem data'
+        });
+      }
+    }
+  }
+
+  if (!registros.length) {
+    throw new Error(
+      'Nenhum registro válido encontrado no arquivo. ' +
+      'Verifique se o arquivo está no formato correto e se os cabeçalhos correspondem ao tipo selecionado (Jira ou Multi).'
+    );
+  }
+
+  let mesDetectado = mesRef || '';
+  if (!mesDetectado) {
+    mesDetectado = detectarMesPredom(
+      registros.map(r => origem === 'jira' ? r.criado : r.data)) || '';
+  }
+
+  // Duplicados: contra a base+importados e dentro do próprio arquivo
+  const existentes = origem === 'jira' ? getAllJira() : getAllMulti();
+  const chave = r => origem === 'jira' ? r.ticket : r.protocolo;
+  const chavesExistentes = new Set(existentes.map(chave));
+  const vistosNoArquivo = new Set();
+  const unicos = [];
+  const duplicados = [];
+  for (const r of registros) {
+    const k = chave(r);
+    if (chavesExistentes.has(k)) {
+      duplicados.push({ id: k, motivo: 'já existe no painel' });
+    } else if (vistosNoArquivo.has(k)) {
+      duplicados.push({ id: k, motivo: 'repetido dentro do arquivo' });
+    } else {
+      vistosNoArquivo.add(k);
+      unicos.push(r);
+    }
+  }
+
+  return { origem, unicos, duplicados, ignoradas, linhasVazias, avisos, mesDetectado };
+}
+
+let _analisePendente = null;
+
+function _limparPreviewImportacao() {
+  _analisePendente = null;
+  const box = document.getElementById('importPreview');
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+}
+
+/** Monta a prévia com DOM/textContent (nada de innerHTML com dados da planilha). */
+function mostrarPreviewImportacao(analise) {
+  const box = document.getElementById('importPreview');
+  if (!box) return;
+  box.innerHTML = '';
+  box.style.display = 'block';
+
+  const titulo = document.createElement('p');
+  titulo.className = 'import-preview-titulo';
+  titulo.textContent = `Prévia da importação ${analise.origem === 'jira' ? 'Jira' : 'Multi360'}` +
+    (analise.mesDetectado ? ` · mês predominante: ${labelMes(analise.mesDetectado)}` : '');
+  box.appendChild(titulo);
+
+  const resumo = document.createElement('ul');
+  resumo.className = 'import-preview-resumo';
+  const item = (texto, cls) => {
+    const li = document.createElement('li');
+    if (cls) li.className = cls;
+    li.textContent = texto;
+    resumo.appendChild(li);
+  };
+  item(`✓ ${analise.unicos.length} registro(s) novo(s) serão importados`, 'is-ok');
+  if (analise.duplicados.length) {
+    item(`↷ ${analise.duplicados.length} duplicado(s) serão ignorados ` +
+      `(ex.: ${analise.duplicados.slice(0, 3).map(d => d.id).join(', ')})`, 'is-warn');
+  }
+  if (analise.ignoradas.length) {
+    item(`✕ ${analise.ignoradas.length} linha(s) inválida(s) serão ignoradas`, 'is-error');
+    analise.ignoradas.slice(0, 5).forEach(ig =>
+      item(`• ${ig.linha}: ${ig.motivo}`, 'is-detalhe'));
+    if (analise.ignoradas.length > 5) {
+      item(`• … e mais ${analise.ignoradas.length - 5} linha(s)`, 'is-detalhe');
+    }
+  }
+  if (analise.linhasVazias) item(`· ${analise.linhasVazias} linha(s) vazia(s)`, 'is-detalhe');
+  analise.avisos.forEach(a => item(`⚠ ${a}`, 'is-warn'));
+  box.appendChild(resumo);
+
+  if (analise.unicos.length) {
+    const amostraTitulo = document.createElement('p');
+    amostraTitulo.className = 'import-preview-amostra-titulo';
+    amostraTitulo.textContent = 'Primeiros registros:';
+    box.appendChild(amostraTitulo);
+    const amostra = document.createElement('ul');
+    amostra.className = 'import-preview-amostra';
+    analise.unicos.slice(0, 5).forEach(r => {
+      const li = document.createElement('li');
+      li.textContent = analise.origem === 'jira'
+        ? `${r.ticket} · ${r.cliente || '—'} · ${r.titulo || ''}`
+        : `${r.protocolo} · ${r.nome || '—'} · ${r.motivo || ''} · ${r.data || ''}`;
+      amostra.appendChild(li);
+    });
+    box.appendChild(amostra);
+  }
+
+  const botoes = document.createElement('div');
+  botoes.className = 'import-preview-botoes';
+  const btnConfirmar = document.createElement('button');
+  btnConfirmar.type = 'button';
+  btnConfirmar.className = 'btn-aplicar btn-aplicar--full';
+  btnConfirmar.textContent = analise.unicos.length
+    ? `Confirmar importação (${analise.unicos.length})`
+    : 'Nada novo para importar';
+  btnConfirmar.disabled = analise.unicos.length === 0;
+  btnConfirmar.addEventListener('click', confirmarImportacao);
+  const btnCancelar = document.createElement('button');
+  btnCancelar.type = 'button';
+  btnCancelar.className = 'btn-limpar btn-aplicar--full';
+  btnCancelar.textContent = 'Cancelar';
+  btnCancelar.addEventListener('click', () => {
+    _limparPreviewImportacao();
+    setImportStatus('Importação cancelada. Nada foi gravado.', 'warn');
+    btnImportar.disabled = !_arquivoSelecionado;
+  });
+  botoes.append(btnConfirmar, btnCancelar);
+  box.appendChild(botoes);
+}
+
+function confirmarImportacao() {
+  if (!_analisePendente) return;
+  const analise = _analisePendente;
+  _limparPreviewImportacao();
+
+  if (analise.origem === 'jira') {
+    _importedJira.push(...analise.unicos);
+    invalidarMapaClasseJira();
+  } else {
+    _importedMulti.push(...analise.unicos);
+  }
+  salvarDadosImportados();
+
+  const dup = analise.duplicados.length;
+  const ign = analise.ignoradas.length;
+  setImportStatus(
+    `✓ ${analise.unicos.length} registro(s) ${analise.origem === 'jira' ? 'Jira' : 'Multi'} importado(s)` +
+    (dup ? ` · ${dup} duplicado(s) ignorado(s)` : '') +
+    (ign ? ` · ${ign} linha(s) inválida(s) ignorada(s)` : '') +
+    (analise.mesDetectado ? ` · Mês: ${labelMes(analise.mesDetectado)}` : '') +
+    ' · Salvo no navegador',
+    'ok'
+  );
+
+  popularSelectMeses('periodoMes');
+  popularImportMeses();
+  if (typeof popularSeletorComparacao === 'function') popularSeletorComparacao();
+  aplicarFiltro();
+
+  importFileInput.value = '';
+  _arquivoSelecionado = null;
+  importFileLabel.textContent = 'Selecionar arquivo .xlsx';
+  btnImportar.disabled = true;
+}
+
+// Botão principal: analisa e mostra a prévia (não grava nada ainda)
 btnImportar.addEventListener('click', async () => {
   if (!_arquivoSelecionado) return;
-
   btnImportar.disabled = true;
-  setImportStatus('Processando arquivo…', '');
-
+  _limparPreviewImportacao();
+  setImportStatus('Analisando arquivo…', '');
   try {
-    const buffer  = await _arquivoSelecionado.arrayBuffer();
-    const origem  = document.querySelector('input[name="importOrigem"]:checked')?.value || 'jira';
-    const mesRef  = document.getElementById('importMesRef')?.value || '';
-
-    const sheets = await parseXlsxAsync(buffer);
-    if (!sheets.length) throw new Error('Nenhuma planilha encontrada no arquivo.');
-
-    // Processa todas as planilhas, coleta registros válidos
-    const registrosJira  = [];
-    const registrosMulti = [];
-    let detectadoComo    = null;
-
-    for (const sheet of sheets) {
-      const { rows } = sheet;
-      if (!rows.length) continue;
-
-      // Tenta detectar formato, respeitando a seleção do usuário
-      let headerIdx = -1;
-      let colMap    = {};
-
-      if (origem === 'jira') {
-        headerIdx = detectarFormatoJira(rows);
-        if (headerIdx < 0) {
-          // Tenta a primeira linha como cabeçalho mesmo assim
-          headerIdx = 0;
-        }
-        colMap = mapearColunas(rows[headerIdx], {
-          ticket:  ['ticket', 'key', 'issue', 'sac'],
-          titulo:  ['título', 'titulo', 'summary', 'resumo', 'assunto'],
-          tipo:    ['tipo', 'type', 'issuetype'],
-          status:  ['status'],
-          criado:  ['criado', 'created', 'abertura', 'data de criação', 'data criação',
-                    'data abertura', 'creation', 'dt criação', 'dt_criacao'],
-          limite:  ['limite', 'due', 'prazo', 'deadline', 'data limite', 'dt limite'],
-          classe:  ['classe', 'class', 'priority', 'prioridade', 'classificação',
-                    'classif', 'classificacao comercial', 'class. comercial'],
-          sla:     ['[sla] - tempo solução', '[sla] - tempo de solução', 'sla - tempo solução',
-                    'tempo solução', 'tempo de solução', 'sla', 'tempo sla'],
-          cliente: ['cliente', 'client', 'laboratório', 'lab']
-        });
-        detectadoComo = 'jira';
-        for (let i = headerIdx + 1; i < rows.length; i++) {
-          if (rows[i].every(c => !c)) continue; // linha vazia
-          const reg = normalizarRegistroJira(rows[i], colMap, _extrairClienteJiraFn);
-          if (reg) registrosJira.push(reg);
-        }
-      } else {
-        headerIdx = detectarFormatoMulti(rows);
-        if (headerIdx < 0) headerIdx = 0;
-        colMap = mapearColunas(rows[headerIdx], {
-          protocolo:  ['protocolo', 'protocol', 'id', 'número', 'numero'],
-          motivo:     ['motivo', 'reason', 'assunto', 'subject', 'tipo'],
-          nome:       ['nome', 'name', 'cliente', 'client', 'contato', 'contact'],
-          data:       ['data início', 'data de início', 'data inicio', 'data abertura',
-                       'inicio', 'início', 'data', 'created', 'start', 'dt inicio', 'dt_inicio'],
-          datafim:    ['data encerramento', 'data finalização', 'data finalizacao',
-                       'encerramento', 'finalização', 'finalizacao', 'fim', 'end',
-                       'dt encerramento', 'dt_encerramento'],
-          avaliacao:  ['avaliação', 'avaliacao', 'nota', 'score', 'nps', 'rating',
-                       'nota de avaliação', 'nota de avaliacao']
-        });
-        detectadoComo = 'multi';
-        for (let i = headerIdx + 1; i < rows.length; i++) {
-          if (rows[i].every(c => !c)) continue;
-          const reg = normalizarRegistroMulti(rows[i], colMap);
-          if (reg) registrosMulti.push(reg);
-        }
-      }
-    }
-
-    if (!registrosJira.length && !registrosMulti.length) {
-      throw new Error(
-        'Nenhum registro válido encontrado no arquivo. ' +
-        'Verifique se o arquivo está no formato correto e se os cabeçalhos correspondem ao tipo selecionado (Jira ou Multi).'
-      );
-    }
-
-    // Detecta mês de referência, se não foi fornecido
-    let mesDetectado = mesRef;
-    if (!mesDetectado) {
-      const datasAmostra = origem === 'jira'
-        ? registrosJira.map(r  => r.criado)
-        : registrosMulti.map(r => r.data);
-      mesDetectado = detectarMesPredom(datasAmostra) || '';
-    }
-
-    // Deduplicação e relatório
-    let totalImportados = 0;
-    let duplicatas      = 0;
-    let mensagemFinal   = '';
-
-    if (origem === 'jira') {
-      const { unicos, duplicatas: dup } = deduplicarJira(getAllJira(), registrosJira);
-      duplicatas       = dup;
-      totalImportados  = unicos.length;
-
-      if (totalImportados === 0 && dup > 0) {
-        setImportStatus(
-          `Todos os ${dup} registros encontrados já existem (duplicatas). Nenhum dado foi adicionado.`,
-          'warn'
-        );
-        btnImportar.disabled = false;
-        return;
-      }
-
-      // Para Jira, como a chave é o ticket, não há substituição — só adição.
-      _importedJira.push(...unicos);
-      salvarDadosImportados(); // persiste no localStorage
-      invalidarMapaClasseJira(); // recalcula mapa de classificação Jira→Multi
-      mensagemFinal = `✓ ${totalImportados} chamado${totalImportados !== 1 ? 's' : ''} Jira importado${totalImportados !== 1 ? 's' : ''}` +
-        (dup > 0 ? ` · ${dup} duplicata${dup !== 1 ? 's' : ''} ignorada${dup !== 1 ? 's' : ''}` : '') +
-        (mesDetectado ? ` · Mês: ${labelMes(mesDetectado)}` : '') +
-        ' · Salvo no navegador';
-    } else {
-      const { unicos, duplicatas: dup } = deduplicarMulti(getAllMulti(), registrosMulti);
-      duplicatas       = dup;
-      totalImportados  = unicos.length;
-
-      if (totalImportados === 0 && dup > 0) {
-        setImportStatus(
-          `Todos os ${dup} registros encontrados já existem (duplicatas). Nenhum dado foi adicionado.`,
-          'warn'
-        );
-        btnImportar.disabled = false;
-        return;
-      }
-
-      _importedMulti.push(...unicos);
-      salvarDadosImportados(); // persiste no localStorage
-      mensagemFinal = `✓ ${totalImportados} atendimento${totalImportados !== 1 ? 's' : ''} Multi importado${totalImportados !== 1 ? 's' : ''}` +
-        (dup > 0 ? ` · ${dup} duplicata${dup !== 1 ? 's' : ''} ignorada${dup !== 1 ? 's' : ''}` : '') +
-        (mesDetectado ? ` · Mês: ${labelMes(mesDetectado)}` : '') +
-        ' · Salvo no navegador';
-    }
-
-    setImportStatus(mensagemFinal, 'ok');
-
-    // Atualiza os selects de mês (pode haver novo mês nos dados importados)
-    popularSelectMeses('periodoMes');
-    popularSelectMeses('compMesA');
-    popularSelectMeses('compMesB');
-    popularImportMeses();
-
-    // Re-aplica o filtro atual para incluir os dados importados
-    aplicarFiltro();
-
-    // Reseta seleção de arquivo para permitir nova importação
-    importFileInput.value = '';
-    _arquivoSelecionado = null;
-    importFileLabel.textContent = 'Selecionar arquivo .xlsx';
-    btnImportar.disabled = true;
-
+    const origem = document.querySelector('input[name="importOrigem"]:checked')?.value || 'jira';
+    const mesRef = document.getElementById('importMesRef')?.value || '';
+    _analisePendente = await analisarArquivoImportacao(_arquivoSelecionado, origem, mesRef);
+    mostrarPreviewImportacao(_analisePendente);
+    setImportStatus('Confira a prévia abaixo e confirme para gravar.', 'warn');
   } catch (err) {
     console.error('[excel-import]', err);
     setImportStatus(
-      `Erro na importação: ${err.message || 'Falha desconhecida ao processar o arquivo.'}`,
+      `Erro na análise: ${err.message || 'Falha desconhecida ao processar o arquivo.'}`,
       'error'
     );
+  } finally {
     btnImportar.disabled = false;
   }
+});
+
+// Trocar arquivo ou origem invalida a prévia pendente
+document.querySelectorAll('input[name="importOrigem"]').forEach(radio => {
+  radio.addEventListener('change', _limparPreviewImportacao);
 });
 
 /* ---------- Helper de extração de cliente Jira (reusa a lógica do data.js) ---------- */
@@ -851,15 +872,16 @@ document.getElementById('btnLimparImportados').addEventListener('click', () => {
   );
   if (!confirma) return;
 
+  _limparPreviewImportacao();
   _importedJira.length  = 0;
   _importedMulti.length = 0;
   salvarDadosImportados();
 
   // Atualiza selects de mês (podem sumir meses que vieram só de importações)
   popularSelectMeses('periodoMes');
-  popularSelectMeses('compMesA');
-  popularSelectMeses('compMesB');
   popularImportMeses();
+  if (typeof popularSeletorComparacao === 'function') popularSeletorComparacao();
+  invalidarMapaClasseJira();
 
   aplicarFiltro();
   setImportStatus('Dados importados removidos com sucesso.', 'ok');

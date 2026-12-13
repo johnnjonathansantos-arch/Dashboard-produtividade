@@ -1,72 +1,120 @@
-# 📊 Painel SAC — Indicadores de Atendimento
+# Painel SAC · apLIS — Projeto 2.0
 
-Painel (dashboard) operacional para acompanhamento de indicadores de atendimento ao cliente, consolidando dados do **Jira** (chamados/tickets) e do **Multi360** (atendimentos via chat). Desenvolvido em HTML, CSS e JavaScript puros, com gráficos desenhados diretamente em `<canvas>`, sem bibliotecas externas — funciona totalmente offline.
+Dashboard de indicadores de produtividade do SAC: consolida chamados do **Jira**
+e atendimentos do **Multi360**, com KPIs, gráficos, filtros, comparação entre
+meses, ranking de clientes e importação de Excel. HTML/CSS/JavaScript puro,
+sem framework e sem bibliotecas externas (gráficos em `<canvas>` e parser
+XLSX próprios).
 
-## ✨ Funcionalidades
+## Como rodar
 
-- **KPIs em destaque**: cartões com os principais números do período (chamados abertos, taxa de conclusão, tempo médio de resolução, atendimentos via chat e satisfação média).
-- **Gráficos nativos em `<canvas>`** (sem dependências):
-  - Donut chart de status e de classificação de prioridade dos chamados Jira.
-  - Gráfico de barras horizontais para chamados por cliente e motivo de contato.
-  - Gráfico de barras verticais para distribuição de notas de satisfação.
-- **Tabelas detalhadas** com listagem de chamados (Jira) e atendimentos (Multi360), incluindo:
-  - Filtros dinâmicos por cliente, tipo, prioridade, motivo e nota.
-  - "Pills" coloridas indicando status e classificação/prioridade.
-  - Animação de entrada das linhas ao renderizar.
-- **Responsivo**: layout em grid que se adapta a telas menores, com breakpoints para tablets e celulares.
-- **Alto contraste e legibilidade**: identidade visual baseada no sistema apLIS (paleta azul-marinho e dourado).
-- **Renderização otimizada para HiDPI**: os gráficos em canvas são redesenhados automaticamente ao redimensionar a janela (com debounce).
+Abra o `index.html` no navegador — ou sirva a pasta com qualquer servidor
+estático (recomendado, para a URL com filtros funcionar melhor):
 
-## 🛠️ Tecnologias
-
-- **HTML5**
-- **CSS3** (variáveis CSS, grid/flexbox, animações `@keyframes`)
-- **JavaScript** (Vanilla JS — manipulação de canvas, DOM e filtros, sem frameworks)
-- **Google Fonts**: [Space Grotesk](https://fonts.google.com/specimen/Space+Grotesk), [Inter](https://fonts.google.com/specimen/Inter) e [JetBrains Mono](https://fonts.google.com/specimen/JetBrains+Mono)
-
-## 📁 Estrutura do projeto
-
-```
-.
-├── index.html    # Estrutura do painel (KPIs, gráficos e tabelas)
-├── styles.css    # Estilos, variáveis de cor, layout e responsividade
-├── script.js     # Lógica de cálculo de KPIs, renderização dos gráficos e filtros
-└── data.js       # Fonte dos dados (jiraData, multiData) — não incluso neste repositório
+```bash
+# na pasta do projeto
+python3 -m http.server 8000
+# depois abra http://localhost:8000
 ```
 
-> ⚠️ **Atenção:** o `index.html` referencia um arquivo `data.js`, carregado antes do `script.js`, que deve expor os arrays `jiraData` e `multiData` com os registros de chamados e atendimentos do período. Esse arquivo contém os dados operacionais e deve ser gerado/atualizado a cada novo relatório (veja a seção [Formato dos dados](#-formato-dos-dados)).
+Não há build nem instalação. Funciona em computador e celular (layout
+responsivo, sidebar vira menu lateral no mobile).
 
-## 🚀 Como usar
+## Estrutura de arquivos
 
-Por ser um projeto estático (sem build ou dependências), basta:
+| Arquivo | Papel |
+|---|---|
+| `index.html` | Estrutura da página (topbar, sidebar, KPIs, gráficos, tabelas) |
+| `styles.css` | Visual apLIS, responsivo, tema escuro, apresentação e impressão |
+| `script.js` | Lógica principal: filtros, KPIs, gráficos, tabelas, comparação |
+| `melhorias.js` | Busca global, exportação, meta de SLA, tendências, ranking, filtros salvos/URL, apresentação, tema |
+| `excel-import.js` | Parser XLSX próprio + importação guiada com prévia |
+| `data.js` | **Base histórica (opcional)** — ver alerta abaixo |
+| `tests/run-tests.js` | Testes automatizados (Node, sem dependências) |
 
-1. Clonar o repositório:
-   ```bash
-   https://johnnjonathansantos-arch.github.io/Dashboard-produtividade/
-   ```
-2. Garantir que exista um arquivo `data.js` na raiz do projeto com os dados do período (ver seção abaixo).
-3. Abrir o arquivo `index.html` diretamente no navegador, ou servir a pasta com um servidor local, por exemplo:
-   ```bash
-   npx serve .
-   ```
-   ou, com Python:
-   ```bash
-   python3 -m http.server
-   ```
+## Dados: `data.js` é opcional
 
-## 📐 Formato dos dados
+O painel funciona **com ou sem** o `data.js`:
 
-O `script.js` espera que `data.js` declare dois arrays globais:
+- **Com `data.js`**: a base histórica dele é carregada junto com o que for
+  importado pela tela.
+- **Sem `data.js`** (arquivo removido/renomeado): o painel abre vazio, com um
+  aviso amigável pedindo a importação de uma planilha `.xlsx`. Tudo que for
+  importado fica salvo no navegador (`localStorage`) e persiste entre sessões.
 
-- **`jiraData`**: lista de chamados, com campos como `ticket`, `titulo`, `tipo`, `cliente`, `status`, `classe` (prioridade), `tempo` e `criado` (data no formato `dd/mm/aaaa hh:mm`).
-- **`multiData`**: lista de atendimentos via chat, com campos como `protocolo`, `nome` (no formato `"Cliente - Contato"`), `motivo`, `data` (formato `dd/mm/aaaa hh:mm`) e `avaliacao` (nota de satisfação, podendo ser `null`).
+> ⚠️ **Alerta de segurança:** o `data.js` atual contém **dados reais de
+> clientes e chamados** embutidos no código. **Não publique o painel com esse
+> arquivo em link público** (GitHub Pages, site aberto etc.) — qualquer pessoa
+> com o link baixa os dados. Para publicar, remova o `data.js` (o painel passa
+> a funcionar só com importação) ou hospede em ambiente interno/restrito.
+> O mesmo cuidado vale para os CSVs exportados e para o `localStorage` de
+> computadores compartilhados (use "Limpar dados importados" ao terminar).
 
-## ⚙️ Personalização
+## Atualizar os dados
 
-- **`styles.css`**: paleta de cores no bloco `:root` (variáveis `--brand`, `--amber`, `--teal`, `--rose`, etc.) para adaptar a identidade visual.
-- **`index.html`**: título do painel, responsável e período exibidos no cabeçalho (`topbar`).
-- **`script.js`**: lógica de cálculo dos KPIs e regras de classificação (ex: `statusPillClass`, `classePillClass`).
+Duas formas:
 
-## 📄 Licença
+1. **Importação pela tela (recomendada)** — barra lateral → *Importar Excel*:
+   escolha a origem (Jira ou Multi), selecione o `.xlsx` e clique em
+   **Pré-visualizar importação**. A prévia mostra quantos registros são novos,
+   quantos são duplicados (ticket/protocolo já existente ou repetido no
+   arquivo) e quais linhas serão ignoradas e por quê — **nada é gravado**
+   até você clicar em **Confirmar importação**.
+   - Formato aceito: `.xlsx` (o `.xls` antigo não é lido), até 20 MB.
+   - Cabeçalhos reconhecidos automaticamente (Ticket/Título/Status… no Jira;
+     Protocolo/Motivo/Data… no Multi). Datas em `dd/mm/aaaa`, ISO ou serial
+     do Excel; SLA em minutos ou texto (`2d 3h 15min`); nota com vírgula (`9,5`).
+   - "Mês de referência" é só um rótulo do relatório; o mês de cada registro
+     vem da data dele.
+   - Para apagar tudo que foi importado: *Limpar dados importados*
+     (não afeta o `data.js`).
+2. **Regenerar o `data.js`** a partir das planilhas/exports de origem,
+   mantendo o formato dos arrays `jiraData` e `multiData` documentado no
+   topo do próprio arquivo.
 
-Projeto de uso interno para geração de relatórios de atendimento. Adapte livremente conforme a necessidade da sua operação.
+## Recursos
+
+- **Filtros**: período (mês / intervalo / todo), origem (Jira/Multi/Todos) e
+  filtros por tabela (cliente, tipo, prioridade, motivo, nota).
+- **Filtros na URL**: a visão atual fica na barra de endereços
+  (`?modo=mes&mes=2026-08&origem=jira`) — copie o link para compartilhar a
+  mesma visão. **Filtros salvos**: nomeie e salve combinações frequentes na
+  barra lateral (ficam no navegador).
+- **Busca global** (topo): ticket, protocolo ou cliente; clicar no resultado
+  salta para a linha na tabela e destaca.
+- **Meta de SLA**: campo "Meta (horas)" no painel de SLA (salvo no navegador).
+  O semáforo compara a média do período com a meta (verde ≤ meta, amarelo
+  até 120%, vermelho acima) e a lista abaixo mostra os chamados estourados
+  e os perto de estourar (≥ 80% da meta) — clique para localizar o chamado.
+- **Tendência**: no modo "Por mês", cada KPI mostra a variação % vs. o mês
+  anterior (nota subindo é bom; SLA subindo é ruim; volumes são neutros).
+- **Ranking de clientes**: top 10 do período cruzando Jira + Multi360, por
+  volume ou por tempo consumido (soma de SLA + duração dos atendimentos).
+- **Comparação mensal**: barra lateral → *Comparação* (ano + meses).
+- **Exportar**: barra lateral → *Exportar período filtrado*: CSV do Jira e
+  do Multi360 (separador `;`, abre direto no Excel) e **Imprimir / salvar
+  PDF** com layout limpo de impressão.
+- **Modo apresentação** (botão ⛶ no topo): tela cheia só com KPIs, SLA e
+  gráficos — para reunião. `Esc` ou o botão flutuante sai.
+- **Tema claro/escuro** (botão 🌙/☀️ no topo): a escolha fica salva.
+
+## Testes
+
+```bash
+node tests/run-tests.js
+```
+
+Sem dependências. Cobre o parser XLSX (ZIP com/sem compressão, strings
+compartilhadas, entidades XML), normalização Jira/Multi, deduplicação,
+datas, durações/SLA e escape de HTML. Deve terminar com
+`18 passaram, 0 falharam` e código de saída 0.
+
+## Publicar com segurança
+
+1. Decida sobre o `data.js` (ver alerta acima) — para link público, **sem ele**.
+2. Suba apenas os arquivos do painel (`index.html`, `styles.css`,
+   `script.js`, `melhorias.js`, `excel-import.js` e, se for o caso, `data.js`).
+3. Qualquer hospedagem estática serve (GitHub Pages, servidor interno,
+   pasta compartilhada). Não há backend nem segredos no código.
+4. Lembre que dados importados vivem no navegador de cada pessoa — não são
+   compartilhados entre usuários.

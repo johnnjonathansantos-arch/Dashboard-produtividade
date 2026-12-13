@@ -2,11 +2,19 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Painel SAC · apLIS</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+<script>
+  /* Aplica o tema salvo antes da pintura (evita flash claro/escuro) */
+  try {
+    if (localStorage.getItem('sac_tema') === 'escuro') {
+      document.documentElement.dataset.tema = 'escuro';
+    }
+  } catch (e) { /* localStorage indisponível: segue no tema claro */ }
+</script>
 <style>
   /* Evita flash da sidebar em mobile antes do JS inicializar */
   @media (max-width: 900px) {
@@ -33,6 +41,15 @@
       </div>
     </div>
     <div class="topbar-right">
+      <div class="busca-global">
+        <input type="search" id="buscaGlobal" class="busca-global-input"
+               placeholder="Buscar ticket, protocolo ou cliente…"
+               aria-label="Busca global por ticket, protocolo ou cliente"
+               autocomplete="off">
+        <div class="busca-resultados" id="buscaResultados" role="listbox" aria-label="Resultados da busca" style="display:none;"></div>
+      </div>
+      <button type="button" id="btnTema" class="btn-topbar" aria-label="Alternar tema claro/escuro" title="Tema claro/escuro">🌙</button>
+      <button type="button" id="btnApresentacao" class="btn-topbar" aria-label="Modo apresentação" title="Modo apresentação (tela cheia)">⛶</button>
       <div class="topbar-stat">
         <span class="label">Responsável</span>
         <span class="value">Jonathan Santos</span>
@@ -59,23 +76,6 @@
             </svg>
           </button>
         </div>
-
-        <!-- Botão de tema claro/escuro -->
-        <button class="btn-tema" id="btnTema" type="button" aria-label="Alternar tema claro/escuro" aria-pressed="false">
-          <span class="btn-tema-label">
-            <!-- Ícone sol (tema claro ativo) -->
-            <svg class="icon-sol" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2"/>
-              <path d="M12 2v2M12 20v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M2 12h2M20 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            </svg>
-            <!-- Ícone lua (tema escuro ativo) -->
-            <svg class="icon-lua" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span id="btnTemaLabel">Tema escuro</span>
-          </span>
-          <span class="btn-tema-track" aria-hidden="true"></span>
-        </button>
 
         <!-- Seção: Modo de período -->
         <div class="sidebar-section">
@@ -141,6 +141,26 @@
           </div>
         </div>
 
+        <!-- Seção: Exportar e ferramentas -->
+        <div class="sidebar-section">
+          <span class="sidebar-section-label">Exportar período filtrado</span>
+          <button id="btnExportarJira" class="btn-aplicar btn-aplicar--full" type="button">CSV · Jira</button>
+          <button id="btnExportarMulti" class="btn-aplicar btn-aplicar--full" type="button">CSV · Multi360</button>
+          <button id="btnImprimir" class="btn-aplicar btn-aplicar--full" type="button">Imprimir / salvar PDF</button>
+        </div>
+
+        <!-- Seção: Filtros salvos -->
+        <div class="sidebar-section">
+          <span class="sidebar-section-label">Filtros salvos</span>
+          <div class="filtro-salvar-row">
+            <input type="text" id="filtroNome" class="filter-input filtro-nome-input"
+                   placeholder="Nome do filtro (ex.: minha fila)" aria-label="Nome do filtro salvo" maxlength="60">
+            <button id="btnSalvarFiltro" class="btn-aplicar" type="button">Salvar</button>
+          </div>
+          <ul class="filtros-salvos-lista" id="filtrosSalvosLista"></ul>
+          <p class="filtros-salvos-dica">Os filtros atuais também ficam na URL — copie o link para compartilhar a mesma visão.</p>
+        </div>
+
         <!-- Seção: Comparação de relatórios -->
         <div class="sidebar-section">
           <div class="sidebar-section-toggle" id="compToggle" role="button" tabindex="0" aria-expanded="false" aria-controls="compPanel">
@@ -174,15 +194,6 @@
 
             <button id="btnComparar" class="btn-aplicar btn-aplicar--full" type="button">Comparar meses</button>
 
-            <!-- Mantidos ocultos para compatibilidade com getDadosComparacao legado -->
-            <div style="display:none;">
-              <select id="compMesA"></select>
-              <select id="compMesB"></select>
-              <input type="date" id="compInicioA"><input type="date" id="compFimA">
-              <input type="date" id="compInicioB"><input type="date" id="compFimB">
-              <input type="radio" name="compModoA" value="mes" checked>
-              <input type="radio" name="compModoB" value="mes" checked>
-            </div>
           </div>
         </div>
 
@@ -214,7 +225,7 @@
                 <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
               <span id="importFileName">Selecionar arquivo .xlsx</span>
-              <input type="file" id="importFile" accept=".xlsx,.xls" style="display:none;" aria-label="Arquivo Excel">
+              <input type="file" id="importFile" accept=".xlsx" style="display:none;" aria-label="Arquivo Excel">
             </label>
 
             <div id="importMesWrap" class="filter-control filter-control--full" style="margin-top:8px;">
@@ -224,7 +235,8 @@
               </select>
             </div>
 
-            <button id="btnImportar" class="btn-aplicar btn-aplicar--full" type="button" disabled>Importar dados</button>
+            <button id="btnImportar" class="btn-aplicar btn-aplicar--full" type="button" disabled>Pré-visualizar importação</button>
+            <div id="importPreview" class="import-preview" style="display:none;" aria-live="polite"></div>
             <button id="btnLimparImportados" class="btn-limpar btn-aplicar--full" type="button">Limpar dados importados</button>
             <div id="importStatus" class="import-status" role="status" aria-live="polite"></div>
           </div>
@@ -239,26 +251,40 @@
     <!-- ===================== CONTEÚDO PRINCIPAL ===================== -->
     <div class="main-content" id="mainContent">
 
+      <!-- Estado vazio: sem base (data.js) e sem importações -->
+      <section class="estado-vazio" id="estadoVazio" style="display:none;">
+        <h2>Nenhum dado carregado ainda</h2>
+        <p>Este painel funciona sem o arquivo <strong>data.js</strong>: importe uma planilha
+           <strong>.xlsx</strong> do Jira ou do Multi360 no menu <strong>Importar Excel</strong>
+           (barra lateral) e os indicadores aparecem aqui. Os dados importados ficam salvos
+           neste navegador.</p>
+        <button type="button" class="btn-aplicar" id="btnEstadoVazioImportar">Importar planilha agora</button>
+      </section>
+
       <!-- KPI ROW -->
       <section class="kpi-row">
         <div class="kpi-card">
           <span class="kpi-tag tag-jira">JIRA</span>
           <span class="kpi-value" id="kpiJiraTotal">—</span>
+          <span class="kpi-trend" id="trendJiraTotal"></span>
           <span class="kpi-label">Chamados abertos</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-tag tag-ok">TAXA</span>
           <span class="kpi-value" id="kpiJiraConcluido">—</span>
+          <span class="kpi-trend" id="trendJiraConcluido"></span>
           <span class="kpi-label">Concluídos no período</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-tag tag-multi">MULTI</span>
           <span class="kpi-value" id="kpiMultiTotal">—</span>
+          <span class="kpi-trend" id="trendMultiTotal"></span>
           <span class="kpi-label">Atendimentos via chat</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-tag tag-note">NOTA</span>
           <span class="kpi-value" id="kpiMultiNota">—</span>
+          <span class="kpi-trend" id="trendMultiNota"></span>
           <span class="kpi-label">Satisfação média</span>
         </div>
       </section>
@@ -284,15 +310,8 @@
             <span class="tick tick-jira" style="margin-right:8px;"></span>
             <span class="comp-origem-titulo">Jira</span>
           </div>
-          <div class="comp-origem-inner">
-            <div class="comp-origem-cards">
-              <div class="comp-result-grid" id="compResultGridJira">
-                <!-- Cards Jira — preenchidos via JS -->
-              </div>
-            </div>
-            <div class="comp-origem-grafico" id="compBlocoJira">
-              <!-- Gráfico de barras Jira — preenchido via JS -->
-            </div>
+          <div class="comp-result-grid" id="compResultGridJira">
+            <!-- Cards Jira — preenchidos via JS -->
           </div>
         </div>
 
@@ -302,22 +321,18 @@
             <span class="tick tick-multi" style="margin-right:8px;"></span>
             <span class="comp-origem-titulo">Multi360</span>
           </div>
-          <div class="comp-origem-inner">
-            <div class="comp-origem-cards">
-              <div class="comp-result-grid" id="compResultGridMulti">
-                <!-- Cards Multi — preenchidos via JS -->
-              </div>
-            </div>
-            <div class="comp-origem-grafico" id="compBlocoMulti">
-              <!-- Gráfico de barras Multi — preenchido via JS -->
-            </div>
+          <div class="comp-result-grid" id="compResultGridMulti">
+            <!-- Cards Multi — preenchidos via JS -->
           </div>
         </div>
 
-        <!-- Área de canvas legada (mantida vazia para compatibilidade) -->
-        <div id="compChartSection" style="display:none;">
-          <div id="compChartsWrap"></div>
-          <div id="compTooltip" style="display:none;" aria-hidden="true"></div>
+        <!-- Gráfico comparativo -->
+        <div class="comp-chart-section" id="compChartSection" style="display:none;">
+          <div class="comp-chart-divider" aria-hidden="true"></div>
+          <h3 class="comp-chart-title">Visualização comparativa</h3>
+          <div class="comp-charts-wrap" id="compChartsWrap">
+            <!-- Canvas inseridos dinamicamente (um por origem: Jira e Multi) -->
+          </div>
         </div>
       </section>
 
@@ -332,12 +347,25 @@
             <div class="sla-panel-inner">
               <div>
                 <span class="kpi-tag tag-sla">SLA</span>
+                <span class="sla-semaforo" id="slaSemaforo" title="Semáforo da média vs. meta"></span>
                 <p class="sla-label">Média de Tempo de Atendimento</p>
+                <span class="kpi-trend" id="trendSla"></span>
+                <p class="sla-meta-info" id="slaMetaInfo"></p>
               </div>
               <div class="sla-values">
                 <span class="sla-value" id="kpiJiraSlaMedio">—</span>
+                <label class="sla-meta-campo">
+                  Meta (horas)
+                  <input type="number" id="slaMetaHoras" class="filter-input sla-meta-input"
+                         min="1" step="1" inputmode="numeric" aria-label="Meta de SLA em horas">
+                </label>
               </div>
             </div>
+          </div>
+
+          <div class="panel sla-alertas-panel" id="slaAlertasPanel">
+            <h3>SLA · estourados e perto de estourar</h3>
+            <ul class="sla-alertas-lista" id="slaAlertasLista"></ul>
           </div>
 
           <div class="panel-pair">
@@ -358,7 +386,7 @@
             </div>
           </div>
 
-          <div class="panel">
+          <div class="panel panel-tabela">
             <div class="panel-head">
               <h3>Lista de cards atendidos</h3>
               <div class="filter-group">
@@ -418,17 +446,6 @@
 
           <div class="panel-pair">
             <div class="panel">
-              <h3>Pico de atendimentos por hora</h3>
-              <canvas id="picoHoraChart"></canvas>
-            </div>
-            <div class="panel">
-              <h3>Origem do chamado</h3>
-              <canvas id="origemChart"></canvas>
-            </div>
-          </div>
-
-          <div class="panel-pair">
-            <div class="panel">
               <h3>Distribuição das notas</h3>
               <canvas id="notaChart"></canvas>
             </div>
@@ -439,12 +456,11 @@
                 <li><span>Total de avaliações recebidas</span><strong id="statTotalAvaliacoes">—</strong></li>
                 <li><span>Notas máximas (10)</span><strong id="statNota10">—</strong></li>
                 <li><span>Menor nota registrada</span><strong id="statNotaMin">—</strong></li>
-                <li><span>Média de atendimentos por dia</span><strong id="statMediaPorDia">—</strong></li>
               </ul>
             </div>
           </div>
 
-          <div class="panel">
+          <div class="panel panel-tabela">
             <div class="panel-head">
               <h3>Lista de atendimentos</h3>
               <div class="filter-group">
@@ -493,6 +509,30 @@
 
       </main>
 
+      <!-- RANKING DE CLIENTES (Jira + Multi360) -->
+      <section class="panel ranking-panel" id="rankingPanel">
+        <div class="panel-head">
+          <h3>Ranking de clientes · Jira + Multi360</h3>
+          <div class="filter-group" role="group" aria-label="Ordenar ranking">
+            <button type="button" class="btn-ordenar is-ativo" id="btnRankingVolume">Por volume</button>
+            <button type="button" class="btn-ordenar" id="btnRankingTempo">Por tempo</button>
+          </div>
+        </div>
+        <div class="table-scroll-wrap">
+          <div class="table-scroll">
+          <table id="rankingTable">
+            <thead>
+              <tr>
+                <th>#</th><th>Cliente</th><th>Jira</th><th>Multi</th>
+                <th>Total</th><th>Tempo Jira (SLA)</th><th>Tempo Multi</th><th>Tempo total</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          </div>
+        </div>
+      </section>
+
       <footer class="footer">
         <span>Painel gerado a partir dos indicadores mensais do ano de 2026</span>
       </footer>
@@ -500,8 +540,13 @@
     </div><!-- /main-content -->
   </div><!-- /app-layout -->
 
+  <button type="button" id="btnSairApresentacao" class="btn-sair-apresentacao" style="display:none;">Sair da apresentação (Esc)</button>
+
+  <!-- data.js é OPCIONAL: sem ele, o painel abre vazio e pede importação.
+       Não publique data.js com dados reais em link público (ver README). -->
   <script src="data.js" charset="UTF-8"></script>
   <script src="script.js" charset="UTF-8"></script>
+  <script src="melhorias.js" charset="UTF-8"></script>
   <script src="excel-import.js" charset="UTF-8"></script>
 </body>
 </html>
