@@ -269,6 +269,34 @@ function xlsxDeTeste(metodo) {
     igual(F.detectarMesPredom([]), null);
   });
 
+  console.log('Personalização e inteligência');
+  const P = require('../personalizacao.js');
+  await teste('variação percentual e semáforo por classe', () => {
+    igual(Math.round(P._pctVariacao(120, 100)), 20);
+    igual(P._pctVariacao(10, 0), null);
+    igual(P._semaforoClasse(60, 60), 'verde');
+    igual(P._semaforoClasse(70, 60), 'amarelo');
+    igual(P._semaforoClasse(90, 60), 'vermelho');
+    igual(P._semaforoClasse(null, 60), 'sem-dados');
+  });
+  await teste('previsão de fechamento do mês', () => {
+    igual(P._previsaoMes(100, 10, 30).projetado, 300);
+    igual(P._previsaoMes(100, 0, 30), null);
+  });
+  await teste('alertas automáticos (SLA e cliente que dobrou)', () => {
+    const a = P._gerarAlertas(
+      { slaMedio: 120, jiraTotal: 50, nota: 9 },
+      { slaMedio: 100, jiraTotal: 50, nota: 9 },
+      { 'Lab X': 10 }, { 'Lab X': 4 });
+    igual(a.length, 2);
+    igual(P._gerarAlertas({slaMedio:100,jiraTotal:10,nota:9},{slaMedio:100,jiraTotal:10,nota:9},{},{}).length, 0);
+  });
+  await teste('layout codifica/decodifica para URL da reunião', () => {
+    const obj = { alertas: { oculto: true, ordem: 2 }, 'kpi-nota': { fixado: true } };
+    igual(P._decodificarLayout(P._codificarLayout(obj)), obj);
+    igual(P._decodificarLayout('lixo!!!'), null);
+  });
+
   console.log(`\n${passaram} passaram, ${falharam} falharam`);
   if (falharam) {
     console.log('Falhas:\n- ' + falhas.join('\n- '));
