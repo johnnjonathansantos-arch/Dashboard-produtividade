@@ -297,6 +297,23 @@ function xlsxDeTeste(metodo) {
     igual(P._decodificarLayout('lixo!!!'), null);
   });
 
+  await teste('migração do layout v1 -> v2 preserva preferências', () => {
+    const antigo = {
+      alertas: { tamanho: 'g', oculto: false, ordem: 3, fixado: true },
+      previsao: { tamanho: 'p' },
+      grade: { tamanho: 'g' },
+      'kpi-nota': { fixado: true }
+    };
+    const m = P._migrarLayout(JSON.parse(JSON.stringify(antigo)));
+    igual(m.__versao, 2);
+    igual(m.alertas, { oculto: false, ordem: 3, fixado: true }); // 'g' desfeito, resto fica
+    igual(m.previsao, { tamanho: 'p' });
+    igual(m.grade, { tamanho: 'g' }); // bloco antigo não é mexido
+    igual(P._migrarLayout(m), m); // idempotente
+    igual(P._migrarLayout(null), { __versao: 2 });
+    igual(P._migrarLayout('lixo'), { __versao: 2 });
+  });
+
   console.log(`\n${passaram} passaram, ${falharam} falharam`);
   if (falharam) {
     console.log('Falhas:\n- ' + falhas.join('\n- '));
