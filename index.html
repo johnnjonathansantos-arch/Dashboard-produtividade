@@ -45,6 +45,8 @@
         <input type="search" id="buscaGlobal" class="busca-global-input"
                placeholder="Buscar ticket, protocolo ou cliente…"
                aria-label="Busca global por ticket, protocolo ou cliente"
+               role="combobox" aria-autocomplete="list" aria-expanded="false"
+               aria-controls="buscaResultados" aria-activedescendant=""
                autocomplete="off">
         <div class="busca-resultados" id="buscaResultados" role="listbox" aria-label="Resultados da busca" style="display:none;"></div>
       </div>
@@ -237,6 +239,7 @@
 
             <button id="btnImportar" class="btn-aplicar btn-aplicar--full" type="button" disabled>Pré-visualizar importação</button>
             <div id="importPreview" class="import-preview" style="display:none;" aria-live="polite"></div>
+            <button id="btnDesfazerImportacao" class="btn-limpar btn-aplicar--full" type="button" style="display:none;">Desfazer última importação</button>
             <button id="btnLimparImportados" class="btn-limpar btn-aplicar--full" type="button">Limpar dados importados</button>
             <div id="importStatus" class="import-status" role="status" aria-live="polite"></div>
           </div>
@@ -286,6 +289,7 @@
           <span class="kpi-value" id="kpiMultiNota">—</span>
           <span class="kpi-trend" id="trendMultiNota"></span>
           <span class="kpi-label">Satisfação média</span>
+          <span class="kpi-confianca" id="kpiNotaConfianca"></span>
         </div>
       </section>
 
@@ -336,6 +340,11 @@
         </div>
       </section>
 
+      <div class="cross-filtro-bar" id="crossFiltroBar" hidden>
+        <span id="crossFiltroTexto" role="status"></span>
+        <button type="button" id="btnLimparCrossFiltro" class="btn-limpar-cross">Limpar filtro cruzado</button>
+      </div>
+
       <!-- MAIN GRID -->
       <main class="grid">
 
@@ -351,6 +360,7 @@
                 <p class="sla-label">Média de Tempo de Atendimento</p>
                 <span class="kpi-trend" id="trendSla"></span>
                 <p class="sla-meta-info" id="slaMetaInfo"></p>
+                <p class="sla-confianca" id="slaConfianca"></p>
               </div>
               <div class="sla-values">
                 <span class="sla-value" id="kpiJiraSlaMedio">—</span>
@@ -372,10 +382,18 @@
             <div class="panel">
               <h3>Status dos chamados</h3>
               <canvas id="statusChart"></canvas>
+              <details class="grafico-alternativa">
+                <summary>Ver dados em lista</summary>
+                <ul class="grafico-alternativa-lista" id="statusChartAlternativa"></ul>
+              </details>
             </div>
             <div class="panel">
               <h3>Classificação de prioridade</h3>
               <canvas id="classeChart"></canvas>
+              <details class="grafico-alternativa">
+                <summary>Ver dados em lista</summary>
+                <ul class="grafico-alternativa-lista" id="classeChartAlternativa"></ul>
+              </details>
             </div>
           </div>
 
@@ -384,6 +402,10 @@
             <div class="chart-scroll">
               <canvas id="clienteChart"></canvas>
             </div>
+              <details class="grafico-alternativa">
+                <summary>Ver dados em lista</summary>
+                <ul class="grafico-alternativa-lista" id="clienteChartAlternativa"></ul>
+              </details>
           </div>
 
           <div class="panel panel-tabela">
@@ -419,18 +441,30 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>Ticket</th>
-                    <th>Título</th>
-                    <th>Tipo</th>
-                    <th>Cliente</th>
-                    <th>Status</th>
-                    <th>Prior.</th>
-                    <th>Tempo</th>
+                    <th data-sort="ticket">Ticket</th>
+                    <th data-sort="titulo">Título</th>
+                    <th data-sort="tipo">Tipo</th>
+                    <th data-sort="cliente">Cliente</th>
+                    <th data-sort="status">Status</th>
+                    <th data-sort="classe">Prior.</th>
+                    <th data-sort="tempo">Tempo</th>
                   </tr>
                 </thead>
                 <tbody></tbody>
               </table>
               </div>
+            </div>
+            <div class="tabela-controles" aria-label="Paginação da lista de cards">
+              <span class="tabela-contador" id="jiraTabelaContador" role="status">Mostrando 0 de 0</span>
+              <label class="tabela-por-pagina">Por página
+                <select id="jiraPorPagina" class="filter-select tabela-por-pagina-select" aria-label="Registros por página na lista de cards">
+                  <option value="25" selected>25</option>
+                  <option value="50">50</option>
+                </select>
+              </label>
+              <button type="button" class="btn-pagina" id="jiraPaginaAnterior">← Anterior</button>
+              <span class="tabela-pagina-info" id="jiraPaginaInfo">Página 1 de 1</span>
+              <button type="button" class="btn-pagina" id="jiraPaginaProxima">Próxima →</button>
             </div>
           </div>
         </section>
@@ -442,12 +476,20 @@
           <div class="panel">
             <h3>Motivo do contato</h3>
             <canvas id="motivoChart"></canvas>
+              <details class="grafico-alternativa">
+                <summary>Ver dados em lista</summary>
+                <ul class="grafico-alternativa-lista" id="motivoChartAlternativa"></ul>
+              </details>
           </div>
 
           <div class="panel-pair">
             <div class="panel">
               <h3>Distribuição das notas</h3>
               <canvas id="notaChart"></canvas>
+              <details class="grafico-alternativa">
+                <summary>Ver dados em lista</summary>
+                <ul class="grafico-alternativa-lista" id="notaChartAlternativa"></ul>
+              </details>
             </div>
             <div class="panel stat-panel">
               <h3>Resumo do atendimento</h3>
@@ -493,16 +535,28 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>Protocolo</th>
-                    <th>Cliente / Contato</th>
-                    <th>Motivo</th>
-                    <th>Data</th>
-                    <th>Nota</th>
+                    <th data-sort="protocolo">Protocolo</th>
+                    <th data-sort="nome">Cliente / Contato</th>
+                    <th data-sort="motivo">Motivo</th>
+                    <th data-sort="data">Data</th>
+                    <th data-sort="avaliacao">Nota</th>
                   </tr>
                 </thead>
                 <tbody></tbody>
               </table>
               </div>
+            </div>
+            <div class="tabela-controles" aria-label="Paginação da lista de atendimentos">
+              <span class="tabela-contador" id="multiTabelaContador" role="status">Mostrando 0 de 0</span>
+              <label class="tabela-por-pagina">Por página
+                <select id="multiPorPagina" class="filter-select tabela-por-pagina-select" aria-label="Registros por página na lista de atendimentos">
+                  <option value="25" selected>25</option>
+                  <option value="50">50</option>
+                </select>
+              </label>
+              <button type="button" class="btn-pagina" id="multiPaginaAnterior">← Anterior</button>
+              <span class="tabela-pagina-info" id="multiPaginaInfo">Página 1 de 1</span>
+              <button type="button" class="btn-pagina" id="multiPaginaProxima">Próxima →</button>
             </div>
           </div>
         </section>
@@ -541,6 +595,21 @@
   </div><!-- /app-layout -->
 
   <button type="button" id="btnSairApresentacao" class="btn-sair-apresentacao" style="display:none;">Sair da apresentação (Esc)</button>
+
+  <!-- Ficha do cliente (drawer acessível) -->
+  <div class="ficha-cliente-overlay" id="fichaClienteOverlay" hidden></div>
+  <aside class="ficha-cliente" id="fichaCliente" role="dialog" aria-modal="true"
+         aria-labelledby="fichaClienteTitulo" hidden>
+    <div class="ficha-cliente-cabecalho">
+      <div>
+        <p class="ficha-cliente-eyebrow">Ficha do cliente</p>
+        <h2 id="fichaClienteTitulo">Cliente</h2>
+      </div>
+      <button type="button" class="ficha-cliente-fechar" id="btnFecharFichaCliente"
+              aria-label="Fechar ficha do cliente">✕</button>
+    </div>
+    <div class="ficha-cliente-corpo" id="fichaClienteCorpo"></div>
+  </aside>
 
   <!-- data.js é OPCIONAL: sem ele, o painel abre vazio e pede importação.
        Não publique data.js com dados reais em link público (ver README). -->

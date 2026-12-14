@@ -38,6 +38,191 @@ function escapeHtml(value) {
 
 const FONT = 'Inter, sans-serif';
 
+/** Aviso visível (não só console) quando o navegador não consegue salvar. */
+function mostrarAvisoPersistencia(mensagem) {
+  if (typeof document === 'undefined') return;
+  let aviso = document.getElementById('avisoPersistencia');
+  if (!aviso) {
+    aviso = document.createElement('div');
+    aviso.id = 'avisoPersistencia';
+    aviso.className = 'aviso-persistencia';
+    aviso.setAttribute('role', 'alert');
+    const texto = document.createElement('span');
+    texto.id = 'avisoPersistenciaTexto';
+    const fechar = document.createElement('button');
+    fechar.type = 'button';
+    fechar.className = 'aviso-persistencia-fechar';
+    fechar.textContent = 'Fechar';
+    fechar.addEventListener('click', () => { aviso.hidden = true; });
+    aviso.append(texto, fechar);
+    const main = document.getElementById('mainContent');
+    if (main) main.prepend(aviso); else document.body.prepend(aviso);
+  }
+  const texto = document.getElementById('avisoPersistenciaTexto');
+  if (texto) texto.textContent = mensagem;
+  aviso.hidden = false;
+}
+function ocultarAvisoPersistencia() {
+  const aviso = typeof document !== 'undefined' && document.getElementById('avisoPersistencia');
+  if (aviso) aviso.hidden = true;
+}
+function comportamentoRolagem() {
+  return (typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth';
+}
+
+/* ---------- Estatísticas puras (confiança nos KPIs) ---------- */
+function _valoresNumericosValidos(valores) {
+  return (valores || []).filter(v => typeof v === 'number' && isFinite(v)).slice().sort((a, b) => a - b);
+}
+function percentilValores(valores, p) {
+  const ordenados = _valoresNumericosValidos(valores);
+  if (!ordenados.length) return null;
+  const pos = (ordenados.length - 1) * Math.min(1, Math.max(0, p));
+  const base = Math.floor(pos);
+  const resto = pos - base;
+  return ordenados[base + 1] !== undefined
+    ? ordenados[base] + resto * (ordenados[base + 1] - ordenados[base])
+    : ordenados[base];
+}
+function medianaValores(valores) { return percentilValores(valores, 0.5); }
+function resumoNumerico(valores) {
+  const validos = _valoresNumericosValidos(valores);
+  if (!validos.length) {
+    return { n: 0, media: null, mediana: null, p90: null, minimo: null, maximo: null };
+  }
+  return {
+    n: validos.length,
+    media: validos.reduce((a, b) => a + b, 0) / validos.length,
+    mediana: percentilValores(validos, 0.5),
+    p90: percentilValores(validos, 0.9),
+    minimo: validos[0],
+    maximo: validos[validos.length - 1]
+  };
+}
+function coberturaPercentual(n, total) {
+  return total > 0 ? (n / total) * 100 : null;
+}
+function _fmtPctCurto(pct) {
+  return pct === null || pct === undefined || !isFinite(pct)
+    ? '—' : `${pct.toFixed(0).replace('.', ',')}%`;
+}
+
+/** Top N + categoria agregada "Outros" (função pura, testável). */
+function topNComOutros(items, limite) {
+  const max = Math.max(1, limite || 10);
+  const ordenados = (items || []).slice().sort((a, b) =>
+    (b.value - a.value) || String(a.label).localeCompare(String(b.label), 'pt-BR'));
+  if (ordenados.length <= max) return ordenados;
+  const resto = ordenados.slice(max);
+  return [
+    ...ordenados.slice(0, max),
+    {
+      label: 'Outros',
+      value: resto.reduce((a, item) => a + (isFinite(item.value) ? item.value : 0), 0),
+      categorias: resto.length,
+      ehOutros: true
+    }
+  ];
+}
+
+/** Paginação pura: devolve página válida mesmo se a pedida estourou. */
+function paginarLista(lista, pagina, porPagina) {
+  const total = (lista || []).length;
+  const tamanho = Math.max(1, porPagina || 25);
+  const totalPaginas = Math.max(1, Math.ceil(total / tamanho));
+  const paginaValida = Math.min(totalPaginas, Math.max(1, pagina || 1));
+  const inicioIdx = (paginaValida - 1) * tamanho;
+  const itens = (lista || []).slice(inicioIdx, inicioIdx + tamanho);
+  return {
+    itens,
+    pagina: paginaValida,
+    porPagina: tamanho,
+    totalPaginas,
+    total,
+    inicio: total ? inicioIdx + 1 : 0,
+    fim: total ? inicioIdx + itens.length : 0
+  };
+}
+
+function _valorOrdenacaoTabela(registro, campo) {
+  if (!registro) return null;
+  if (campo === 'tempo') {
+    return (typeof registro.sla === 'number' && isFinite(registro.sla)) ? registro.sla : null;
+  }
+  const valor = registro[campo];
+  return valor === undefined || valor === '' ? null : valor;
+}
+function compararValoresTabela(a, b) {
+  const aVazio = a === null || a === undefined || a === '';
+  const bVazio = b === null || b === undefined || b === '';
+  if (aVazio && bVazio) return 0;
+  if (aVazio) return 1;  // vazios sempre por último, em qualquer direção
+  if (bVazio) return -1;
+  const dataA = typeof a === 'string' ? parseBrDate(a) : null;
+  const dataB = typeof b === 'string' ? parseBrDate(b) : null;
+  if (dataA && dataB) return dataA - dataB;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return String(a).localeCompare(String(b), 'pt-BR', { numeric: true, sensitivity: 'base' });
+}
+function ordenarRegistrosTabela(lista, campo, direcao) {
+  const sinal = direcao === 'desc' ? -1 : 1;
+  return (lista || []).slice().sort((a, b) => {
+    const va = _valorOrdenacaoTabela(a, campo);
+    const vb = _valorOrdenacaoTabela(b, campo);
+    const aVazio = va === null || va === undefined || va === '';
+    const bVazio = vb === null || vb === undefined || vb === '';
+    if (aVazio || bVazio) return compararValoresTabela(va, vb);
+    return sinal * compararValoresTabela(va, vb);
+  });
+}
+
+/**
+ * Qualidade dos dados do recorte atual (agregado, sem expor registros).
+ * `agora` é injetável para teste de datas futuras.
+ */
+function qualidadeDados(jira, multi, agora) {
+  const referencia = agora instanceof Date ? agora : new Date();
+  const statusConhecidos = new Set(['Concluido', 'Cancelado', 'Em Análise', 'Aguarda Externo', 'Aguarda Dev']);
+  const clienteMulti = nome => {
+    if (!nome) return '';
+    return String(nome).split(/\s*-\s*/)[0].trim();
+  };
+  const identificado = nome => {
+    const n = String(nome || '').trim();
+    return !!n && n !== '—' && n.toLowerCase() !== 'não identificado';
+  };
+  const j = jira || [], m = multi || [];
+  const jiraSla = j.filter(t => typeof t.sla === 'number' && isFinite(t.sla) && t.sla >= 0).length;
+  const jiraClasse = j.filter(t => ['A', 'B', 'C'].includes(String(t.classe || '').toUpperCase())).length;
+  const jiraCliente = j.filter(t => identificado(t.cliente)).length;
+  const multiNota = m.filter(r => typeof r.avaliacao === 'number' && isFinite(r.avaliacao)).length;
+  const multiCliente = m.filter(r => identificado(clienteMulti(r.nome))).length;
+  const multiDuracao = m.filter(r => calcTempoAtendimentoMin(r.data, r.dataFinalizacao) !== null).length;
+  const datasJiraValidas = j.filter(t => parseBrDate(t.criado)).length;
+  const datasMultiValidas = m.filter(r => parseBrDate(r.data)).length;
+  return {
+    jiraTotal: j.length,
+    multiTotal: m.length,
+    sla: { n: jiraSla, total: j.length, cobertura: coberturaPercentual(jiraSla, j.length) },
+    classe: { n: jiraClasse, total: j.length, cobertura: coberturaPercentual(jiraClasse, j.length) },
+    clienteJira: { n: jiraCliente, total: j.length, cobertura: coberturaPercentual(jiraCliente, j.length) },
+    avaliacao: { n: multiNota, total: m.length, cobertura: coberturaPercentual(multiNota, m.length) },
+    clienteMulti: { n: multiCliente, total: m.length, cobertura: coberturaPercentual(multiCliente, m.length) },
+    duracaoMulti: { n: multiDuracao, total: m.length, cobertura: coberturaPercentual(multiDuracao, m.length) },
+    datasValidas: {
+      n: datasJiraValidas + datasMultiValidas,
+      total: j.length + m.length,
+      cobertura: coberturaPercentual(datasJiraValidas + datasMultiValidas, j.length + m.length)
+    },
+    outliersSla: j.filter(t => typeof t.sla === 'number' && t.sla > 7 * 24 * 60).length,
+    datasFuturas:
+      j.filter(t => { const d = parseBrDate(t.criado); return d && d > referencia; }).length +
+      m.filter(r => { const d = parseBrDate(r.data); return d && d > referencia; }).length,
+    statusDesconhecidos: j.filter(t => !statusConhecidos.has(t.status)).length
+  };
+}
+
 /* ==========================================================
    PERSISTÊNCIA VIA localStorage
    Os dados importados são salvos no localStorage após cada
@@ -50,54 +235,168 @@ const FONT = 'Inter, sans-serif';
 
 const LS_KEY_JIRA  = 'sac_importedJira';
 const LS_KEY_MULTI = 'sac_importedMulti';
+const LS_KEY_OVERRIDE_JIRA  = 'sac_overrideJira';
+const LS_KEY_OVERRIDE_MULTI = 'sac_overrideMulti';
+const LS_KEY_ULTIMO_LOTE    = 'sac_ultimoLoteImportacao';
 
-/** Carrega os dados importados salvos no localStorage (sem sobrescrever os dados base). */
-function carregarDadosImportados() {
+let _importedJira  = [];  // registros novos importados do Jira
+let _importedMulti = [];  // registros novos importados do Multi
+let _overrideJira  = [];  // atualizações de registros que vieram do data.js
+let _overrideMulti = [];  // idem, Multi (data.js nunca é editado)
+let _ultimoLoteImportacao = null; // {origem, quando, resumo, antes} p/ desfazer
+
+function _sanearRegistrosJira(lista) {
+  return Array.isArray(lista)
+    ? lista.filter(r => r && typeof r === 'object').map(r => ({
+        ...r, sla: (typeof r.sla === 'number' && isFinite(r.sla) && r.sla >= 0) ? r.sla : null
+      }))
+    : [];
+}
+function _sanearRegistrosMulti(lista) {
+  return Array.isArray(lista)
+    ? lista.filter(r => r && typeof r === 'object').map(r => ({
+        ...r,
+        avaliacao: (typeof r.avaliacao === 'number' && isFinite(r.avaliacao) &&
+          r.avaliacao >= 0 && r.avaliacao <= 10) ? r.avaliacao : null
+      }))
+    : [];
+}
+function _lerJsonLocal(chave, padrao) {
   try {
-    const jiraJson  = localStorage.getItem(LS_KEY_JIRA);
-    const multiJson = localStorage.getItem(LS_KEY_MULTI);
-    const jiraParsed  = jiraJson  ? JSON.parse(jiraJson)  : [];
-    const multiParsed = multiJson ? JSON.parse(multiJson) : [];
-    // Tolera dados corrompidos/antigos: só arrays de objetos, números saneados.
-    _importedJira = Array.isArray(jiraParsed)
-      ? jiraParsed.filter(r => r && typeof r === 'object').map(r => ({
-          ...r, sla: (typeof r.sla === 'number' && isFinite(r.sla) && r.sla >= 0) ? r.sla : null
-        }))
-      : [];
-    _importedMulti = Array.isArray(multiParsed)
-      ? multiParsed.filter(r => r && typeof r === 'object').map(r => ({
-          ...r,
-          avaliacao: (typeof r.avaliacao === 'number' && isFinite(r.avaliacao) && r.avaliacao >= 0 && r.avaliacao <= 10)
-            ? r.avaliacao : null
-        }))
-      : [];
-  } catch (e) {
-    console.warn('[localStorage] Falha ao restaurar dados importados:', e);
-    _importedJira  = [];
-    _importedMulti = [];
-  }
+    const bruto = localStorage.getItem(chave);
+    return bruto === null ? padrao : JSON.parse(bruto);
+  } catch (e) { return padrao; }
 }
 
-/** Persiste os arrays _importedJira e _importedMulti no localStorage. */
+/** Carrega importados/overrides salvos (compatível com as chaves antigas). */
+function carregarDadosImportados() {
+  _importedJira  = _sanearRegistrosJira(_lerJsonLocal(LS_KEY_JIRA, []));
+  _importedMulti = _sanearRegistrosMulti(_lerJsonLocal(LS_KEY_MULTI, []));
+  _overrideJira  = _sanearRegistrosJira(_lerJsonLocal(LS_KEY_OVERRIDE_JIRA, []));
+  _overrideMulti = _sanearRegistrosMulti(_lerJsonLocal(LS_KEY_OVERRIDE_MULTI, []));
+  const lote = _lerJsonLocal(LS_KEY_ULTIMO_LOTE, null);
+  _ultimoLoteImportacao = (lote && typeof lote === 'object' && lote.antes) ? lote : null;
+}
+
+/** Clone profundo do estado importado (função pura, testável). */
+function _clonarEstadoImportacao(estado) {
+  const e = estado || {};
+  return JSON.parse(JSON.stringify({
+    importedJira: e.importedJira || [],
+    importedMulti: e.importedMulti || [],
+    overrideJira: e.overrideJira || [],
+    overrideMulti: e.overrideMulti || [],
+    ultimoLote: e.ultimoLote || null
+  }));
+}
+function _snapshotEstadoImportacao() {
+  return _clonarEstadoImportacao({
+    importedJira: _importedJira,
+    importedMulti: _importedMulti,
+    overrideJira: _overrideJira,
+    overrideMulti: _overrideMulti,
+    ultimoLote: _ultimoLoteImportacao
+  });
+}
+/** Restaura um snapshot (desfazer) e devolve o estado aplicado. */
+function _restaurarSnapshotImportacao(snapshot) {
+  const estado = _clonarEstadoImportacao(snapshot);
+  _importedJira  = _sanearRegistrosJira(estado.importedJira);
+  _importedMulti = _sanearRegistrosMulti(estado.importedMulti);
+  _overrideJira  = _sanearRegistrosJira(estado.overrideJira);
+  _overrideMulti = _sanearRegistrosMulti(estado.overrideMulti);
+  _ultimoLoteImportacao = estado.ultimoLote || null;
+  return estado;
+}
+
+/**
+ * Persiste importados + overrides + último lote. Se qualquer escrita
+ * falhar (cota, modo privado etc.), tenta voltar aos valores anteriores,
+ * mostra aviso visível e devolve false — nunca finge que salvou.
+ */
 function salvarDadosImportados() {
+  const entradas = [
+    [LS_KEY_JIRA, JSON.stringify(_importedJira)],
+    [LS_KEY_MULTI, JSON.stringify(_importedMulti)],
+    [LS_KEY_OVERRIDE_JIRA, JSON.stringify(_overrideJira)],
+    [LS_KEY_OVERRIDE_MULTI, JSON.stringify(_overrideMulti)],
+    [LS_KEY_ULTIMO_LOTE, JSON.stringify(_ultimoLoteImportacao)]
+  ];
+  let anteriores = [];
   try {
-    localStorage.setItem(LS_KEY_JIRA,  JSON.stringify(_importedJira));
-    localStorage.setItem(LS_KEY_MULTI, JSON.stringify(_importedMulti));
+    anteriores = entradas.map(([chave]) => [chave, localStorage.getItem(chave)]);
+    entradas.forEach(([chave, valor]) => localStorage.setItem(chave, valor));
+    ocultarAvisoPersistencia();
+    return true;
   } catch (e) {
     console.warn('[localStorage] Falha ao salvar dados importados:', e);
+    try {
+      anteriores.forEach(([chave, valor]) => {
+        if (valor === null) localStorage.removeItem(chave);
+        else localStorage.setItem(chave, valor);
+      });
+    } catch (e2) { /* rollback também falhou: o aviso abaixo continua valendo */ }
+    mostrarAvisoPersistencia(
+      '⚠ Não foi possível salvar no navegador (armazenamento cheio ou indisponível). ' +
+      'A alteração foi desfeita para não deixar o painel inconsistente. ' +
+      'Libere espaço ou limpe dados importados antigos e tente de novo.');
+    return false;
   }
 }
-
-let _importedJira  = [];  // registros importados do Jira (memória + localStorage)
-let _importedMulti = [];  // registros importados do Multi (memória + localStorage)
 
 // Restaura imediatamente ao carregar o script
 carregarDadosImportados();
 
-/** Retorna o array Jira combinado (base + importações da sessão). */
-function getAllJira()  { return [..._baseJira,  ..._importedJira]; }
-/** Retorna o array Multi combinado (base + importações da sessão). */
-function getAllMulti() { return [..._baseMulti, ..._importedMulti]; }
+/**
+ * Mescla base + importados + overrides por identificador.
+ * Overrides vencem (são a atualização mais recente de um registro do
+ * data.js); importados vencem a base se houver colisão legada.
+ */
+function _mesclarRegistros(base, importados, overrides, campoChave) {
+  const mapa = new Map();
+  const ordem = [];
+  const colocar = registro => {
+    const chave = String(registro?.[campoChave] ?? '');
+    if (!chave) { ordem.push(registro); return; }
+    if (!mapa.has(chave)) ordem.push(chave);
+    mapa.set(chave, registro);
+  };
+  (base || []).forEach(colocar);
+  (importados || []).forEach(colocar);
+  (overrides || []).forEach(colocar);
+  return ordem.map(item => typeof item === 'string' ? mapa.get(item) : item);
+}
+function getAllJira()  { return _mesclarRegistros(_baseJira, _importedJira, _overrideJira, 'ticket'); }
+function getAllMulti() { return _mesclarRegistros(_baseMulti, _importedMulti, _overrideMulti, 'protocolo'); }
+
+/**
+ * Aplica registros novos/atualizados sem tocar no data.js:
+ * registro já importado é substituído; registro da base vira override;
+ * registro inédito entra como importado.
+ */
+function aplicarRegistrosImportados(origem, registros) {
+  const ehJira = origem === 'jira';
+  const campo = ehJira ? 'ticket' : 'protocolo';
+  const base = ehJira ? _baseJira : _baseMulti;
+  const importados = ehJira ? _importedJira : _importedMulti;
+  const overrides = ehJira ? _overrideJira : _overrideMulti;
+  (registros || []).forEach(registro => {
+    const chave = String(registro?.[campo] ?? '');
+    const idxImportado = importados.findIndex(r => String(r[campo]) === chave);
+    const idxOverride = overrides.findIndex(r => String(r[campo]) === chave);
+    if (idxImportado >= 0) {
+      importados[idxImportado] = registro;
+      if (idxOverride >= 0) overrides.splice(idxOverride, 1);
+    } else if (idxOverride >= 0 || base.some(r => String(r[campo]) === chave)) {
+      if (idxOverride >= 0) overrides[idxOverride] = registro;
+      else overrides.push(registro);
+    } else {
+      importados.push(registro);
+    }
+  });
+}
+function obterUltimoLoteImportacao() { return _ultimoLoteImportacao; }
+function definirUltimoLoteImportacao(lote) { _ultimoLoteImportacao = lote || null; }
 
 /* ==========================================================
    HELPERS DE DATA
@@ -117,10 +416,10 @@ function parseBrDate(str) {
 
 function formatMinutesAsDuration(min) {
   if (min === null || min === undefined || !isFinite(min)) return '—';
-  const abs   = Math.abs(min);
+  const abs   = Math.round(Math.abs(min));
   const days  = Math.floor(abs / 1440);
   const hours = Math.floor((abs % 1440) / 60);
-  const mins  = Math.round(abs % 60);
+  const mins  = abs % 60;
   let out = '';
   if (days > 0) out += `${days}d `;
   out += `${hours}h ${mins}min`;
@@ -201,9 +500,52 @@ function roundRect(ctx, x, y, w, h, r) {
    GRÁFICOS
    ========================================================== */
 
+/** Alternativa textual/lista de um gráfico (teclado e leitor de tela). */
+function atualizarAlternativaGrafico(canvasId, items, opcoes) {
+  const lista = document.getElementById(`${canvasId}Alternativa`);
+  if (!lista) return;
+  const total = (items || []).reduce((a, item) => a + (isFinite(item.value) ? item.value : 0), 0);
+  lista.textContent = '';
+  if (!items || !items.length || total === 0) {
+    const li = document.createElement('li');
+    li.textContent = 'Sem dados para o período.';
+    lista.appendChild(li);
+    return;
+  }
+  items.forEach(item => {
+    const li = document.createElement('li');
+    const pct = _fmtPctCurto(coberturaPercentual(item.value, total));
+    const rotulo = item.ehOutros
+      ? `Outros (${item.categorias} categorias): ${item.value} · ${pct}`
+      : `${item.label}: ${item.value} · ${pct}`;
+    if (opcoes?.onSelect && !item.ehOutros) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'grafico-alternativa-btn';
+      btn.textContent = rotulo;
+      btn.addEventListener('click', () => opcoes.onSelect(item));
+      li.appendChild(btn);
+    } else {
+      li.textContent = rotulo;
+    }
+    lista.appendChild(li);
+  });
+}
+function _resumoAcessivelGrafico(titulo, items) {
+  const total = (items || []).reduce((a, item) => a + (isFinite(item.value) ? item.value : 0), 0);
+  if (!total) return `${titulo}: sem dados para o período.`;
+  return `${titulo}: ` + items.map(item =>
+    `${item.ehOutros ? `Outros (${item.categorias} categorias)` : item.label} ${item.value} ` +
+    `(${_fmtPctCurto(coberturaPercentual(item.value, total))})`).join(', ') + '.';
+}
+
 function drawDonutChart(canvasId, segments) {
   const canvas    = document.getElementById(canvasId);
   if (!canvas) return;
+  const titulo = canvas.closest('.panel')?.querySelector('h3')?.textContent || 'Gráfico';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', _resumoAcessivelGrafico(titulo, segments));
+  atualizarAlternativaGrafico(canvasId, segments);
   const cssHeight = isMobile() ? 150 : 190;
   const { ctx, width, height } = setupCanvas(canvas, cssHeight);
   const total     = segments.reduce((a, s) => a + (isFinite(s.value) ? s.value : 0), 0);
@@ -268,74 +610,114 @@ function drawDonutChart(canvasId, segments) {
   });
 }
 
-function drawHBarChart(canvasId, items, color) {
+function drawHBarChart(canvasId, items, color, opcoes) {
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
+  const opts = opcoes || {};
+  const titulo = canvas.closest('.panel')?.querySelector('h3')?.textContent || 'Gráfico';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', _resumoAcessivelGrafico(titulo, items) +
+    (opts.onSelect ? ' Use a lista “Ver dados em lista” para selecionar um item pelo teclado.' : ''));
+  atualizarAlternativaGrafico(canvasId, items, opts);
 
-  const scrollContainer = canvas.parentElement;
-  const panel           = scrollContainer ? scrollContainer.parentElement : canvas.parentElement;
-
-  if (items.length === 0) {
-    const dpr      = window.devicePixelRatio || 1;
-    const ps       = getComputedStyle(panel);
-    const padX     = (parseFloat(ps.paddingLeft) || 0) + (parseFloat(ps.paddingRight) || 0);
+  const panel = canvas.closest('.panel') || canvas.parentElement;
+  const total = (items || []).reduce((a, item) => a + (isFinite(item.value) ? item.value : 0), 0);
+  const preparar = cssHeight => {
+    const dpr = window.devicePixelRatio || 1;
+    const ps = getComputedStyle(panel);
+    const padX = (parseFloat(ps.paddingLeft) || 0) + (parseFloat(ps.paddingRight) || 0);
     const cssWidth = Math.max(1, panel.clientWidth - padX);
-    canvas.style.width  = cssWidth + 'px';
-    canvas.style.height = '40px';
-    canvas.width  = Math.max(1, Math.round(cssWidth * dpr));
-    canvas.height = Math.max(1, Math.round(40 * dpr));
+    canvas.style.width = cssWidth + 'px';
+    canvas.style.height = cssHeight + 'px';
+    canvas.width = Math.max(1, Math.round(cssWidth * dpr));
+    canvas.height = Math.max(1, Math.round(cssHeight * dpr));
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssWidth, 40);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    return { ctx, cssWidth };
+  };
+
+  canvas._hitZones = [];
+  canvas.onclick = null;
+  canvas.onmousemove = null;
+  canvas.onmouseleave = null;
+  canvas.style.cursor = '';
+
+  if (!items.length || total === 0) {
+    const { ctx, cssWidth } = preparar(40);
     ctx.fillStyle = COLORS.mute;
-    ctx.font      = `12px ${FONT}`;
+    ctx.font = `12px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('Sem dados para o período', cssWidth / 2, 20);
     return;
   }
 
-  const rowH      = isMobile() ? 22 : 26;
+  const rowH = isMobile() ? 24 : 26;
   const cssHeight = items.length * rowH + 10;
-  const dpr       = window.devicePixelRatio || 1;
-  const ps        = getComputedStyle(panel);
-  const padX      = (parseFloat(ps.paddingLeft) || 0) + (parseFloat(ps.paddingRight) || 0);
-  const cssWidth  = Math.max(1, panel.clientWidth - padX);
-
-  canvas.style.width  = cssWidth + 'px';
-  canvas.style.height = cssHeight + 'px';
-  canvas.width  = Math.max(1, Math.round(cssWidth * dpr));
-  canvas.height = Math.max(1, Math.round(cssHeight * dpr));
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, cssWidth, cssHeight);
-
-  const maxVal   = Math.max(1, ...items.map(i => isFinite(i.value) ? i.value : 0));
-  const labelW   = Math.max(40, Math.min(cssWidth * 0.42, 190));
-  const barAreaW = Math.max(10, cssWidth - labelW - 46);
-  const barX     = labelW;
+  const { ctx, cssWidth } = preparar(cssHeight);
+  const maxVal = Math.max(1, ...items.map(i => isFinite(i.value) ? i.value : 0));
+  const labelW = Math.max(40, Math.min(cssWidth * 0.42, 190));
+  const barAreaW = Math.max(10, cssWidth - labelW - 88);
+  const barX = labelW;
 
   ctx.textBaseline = 'middle';
   items.forEach((item, i) => {
-    const y    = i * rowH + rowH / 2 + 4;
+    const y = i * rowH + rowH / 2 + 4;
     const barW = Math.max(3, (item.value / maxVal) * barAreaW);
+    const pct = _fmtPctCurto(coberturaPercentual(item.value, total));
+    const rotuloCompleto = item.ehOutros
+      ? `Outros (${item.categorias} categorias)` : String(item.label);
     ctx.fillStyle = COLORS.ink;
-    ctx.font      = `12px ${FONT}`;
+    ctx.font = `12px ${FONT}`;
     ctx.textAlign = 'left';
-    const label   = truncateText(ctx, item.label, labelW - 10);
-    ctx.fillText(label, 0, y);
+    ctx.fillText(truncateText(ctx, rotuloCompleto, labelW - 10), 0, y);
     roundRect(ctx, barX, y - 7, barW, 14, 5);
-    ctx.fillStyle = color;
+    ctx.fillStyle = item.ehOutros ? COLORS.mute : color;
     ctx.fill();
     ctx.fillStyle = COLORS.mute;
-    ctx.font      = `11px ${FONT}`;
-    ctx.fillText(String(item.value), barX + barW + 8, y);
+    ctx.font = `11px ${FONT}`;
+    ctx.fillText(`${item.value} · ${pct}`, barX + barW + 8, y);
+    canvas._hitZones.push({
+      item,
+      x: 0,
+      y: i * rowH + 2,
+      largura: cssWidth,
+      altura: rowH,
+      tooltip: `${rotuloCompleto}: ${item.value} (${pct} do período)`
+    });
   });
+
+  if (opts.onSelect) {
+    const zonaDoEvento = e => {
+      const rect = canvas.getBoundingClientRect();
+      const escalaX = rect.width ? (canvas.offsetWidth || rect.width) / rect.width : 1;
+      const escalaY = rect.height ? (canvas.offsetHeight || rect.height) / rect.height : 1;
+      const x = (e.clientX - rect.left) * escalaX;
+      const y = (e.clientY - rect.top) * escalaY;
+      return canvas._hitZones.find(z =>
+        x >= z.x && x <= z.x + z.largura && y >= z.y && y <= z.y + z.altura);
+    };
+    canvas.onmousemove = e => {
+      const zona = zonaDoEvento(e);
+      canvas.title = zona ? zona.tooltip : '';
+      canvas.style.cursor = zona && !zona.item.ehOutros ? 'pointer' : '';
+    };
+    canvas.onmouseleave = () => { canvas.title = ''; canvas.style.cursor = ''; };
+    canvas.onclick = e => {
+      const zona = zonaDoEvento(e);
+      if (zona && !zona.item.ehOutros) opts.onSelect(zona.item);
+    };
+  }
 }
 
 function drawVBarChart(canvasId, items) {
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
+  const titulo = canvas.closest('.panel')?.querySelector('h3')?.textContent || 'Gráfico';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', _resumoAcessivelGrafico(titulo, items));
+  atualizarAlternativaGrafico(canvasId, items);
   const cssHeight = isMobile() ? 150 : 190;
   const { ctx, width, height } = setupCanvas(canvas, cssHeight);
 
@@ -385,6 +767,10 @@ function animateCounter(elementId, targetValue, duration = 800) {
   // Sem mudança de valor, não reanima (evita flicker em re-renders redundantes, ex.: resize mobile)
   if (element._counterTarget === String(targetValue) && !element._counterRaf) return;
   element._counterTarget = String(targetValue);
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    element.textContent = targetValue;
+    return;
+  }
   if (element._counterRaf) cancelAnimationFrame(element._counterRaf);
   const startTime     = performance.now();
   const isFloat       = typeof targetValue === 'string' && targetValue.includes('.');
@@ -457,6 +843,52 @@ let multiNotaFiltroValue    = 'all';
 
 let origemFiltroValue = 'todos';
 
+/* Cross-filter (clique em gráfico/ranking): filtra só as tabelas,
+   sem mudar KPIs/gráficos do período. O chip deixa o escopo claro. */
+let _crossFiltro = { cliente: null, motivo: null };
+const _estadoTabelas = {
+  jira:  { pagina: 1, porPagina: 25, campo: 'criado', direcao: 'desc', expandidos: new Set() },
+  multi: { pagina: 1, porPagina: 25, campo: 'data',   direcao: 'desc', expandidos: new Set() }
+};
+function _resetarPaginasTabelas() {
+  _estadoTabelas.jira.pagina = 1;
+  _estadoTabelas.multi.pagina = 1;
+}
+function atualizarChipCrossFiltro() {
+  const barra = document.getElementById('crossFiltroBar');
+  const texto = document.getElementById('crossFiltroTexto');
+  if (!barra || !texto) return;
+  const partes = [];
+  if (_crossFiltro.cliente) {
+    partes.push(`cliente “${_crossFiltro.cliente}” nas tabelas Jira e Multi`);
+  }
+  if (_crossFiltro.motivo) {
+    partes.push(`motivo “${_crossFiltro.motivo}” na tabela Multi`);
+  }
+  barra.hidden = partes.length === 0;
+  texto.textContent = partes.length
+    ? `Filtro cruzado ativo: ${partes.join(' · ')}. KPIs e gráficos continuam no período selecionado.`
+    : '';
+}
+function aplicarCrossFiltroCliente(nome) {
+  _crossFiltro.cliente = nome || null;
+  _resetarPaginasTabelas();
+  atualizarChipCrossFiltro();
+  renderJiraTable(_currentJira, { animar: false });
+  renderMultiTable(_currentMulti, { animar: false });
+}
+function aplicarCrossFiltroMotivo(motivo) {
+  _crossFiltro.motivo = motivo || null;
+  _estadoTabelas.multi.pagina = 1;
+  atualizarChipCrossFiltro();
+  renderMultiTable(_currentMulti, { animar: false });
+}
+function limparCrossFiltro() {
+  _crossFiltro = { cliente: null, motivo: null };
+  _resetarPaginasTabelas();
+  atualizarChipCrossFiltro();
+}
+
 function filtrarPorOrigem(jira, multi) {
   if (origemFiltroValue === 'jira')  return { jira, multi: [] };
   if (origemFiltroValue === 'multi') return { jira: [], multi };
@@ -520,6 +952,13 @@ function renderDashboard(jira, multi) {
   /* --- Atualiza elementos com animação --- */
   // kpiMultiNota: nota média Multi (nunca exibe valor quando não há notas válidas)
   animateValueUpdate('kpiMultiNota', notaMedia !== null ? notaMedia.toFixed(1) : '—');
+  const notaConfianca = document.getElementById('kpiNotaConfianca');
+  if (notaConfianca) {
+    notaConfianca.textContent = multi.length
+      ? `${multiComNota.length} de ${multi.length} avaliados (${_fmtPctCurto(coberturaPercentual(multiComNota.length, multi.length))})` +
+        (multiComNota.length > 0 && multiComNota.length < 10 ? ' · amostra pequena' : '')
+      : 'sem atendimentos no período';
+  }
 
   // kpiJiraSlaMedio: SLA médio Jira (oculto pelo CSS quando origem=Multi)
   animateValueUpdate('kpiJiraSlaMedio', jiraSlaValidos.length
@@ -560,11 +999,11 @@ function renderDashboard(jira, multi) {
     label: `Classe ${label}`, value, color: classeColorMap[label] || COLORS.mute
   }));
 
-  const clienteItems = sortEntriesDesc(countBy(jira, t => t.cliente))
-    .map(([label, value]) => ({ label, value }));
+  const clienteItems = topNComOutros(sortEntriesDesc(countBy(jira, t => t.cliente))
+    .map(([label, value]) => ({ label, value })), 10);
 
-  const motivoItems = sortEntriesDesc(countBy(multi, m => m.motivo))
-    .map(([label, value]) => ({ label, value }));
+  const motivoItems = topNComOutros(sortEntriesDesc(countBy(multi, m => m.motivo))
+    .map(([label, value]) => ({ label, value })), 10);
 
   const notaCounts = countBy(multiComNota, m => m.avaliacao.toFixed(0));
   const notaItems  = Object.keys(notaCounts).sort((a, b) => a - b).map(n => ({
@@ -575,8 +1014,15 @@ function renderDashboard(jira, multi) {
 
   drawDonutChart('statusChart', statusSegments);
   drawDonutChart('classeChart', classeSegments);
-  drawHBarChart('clienteChart', clienteItems, COLORS.amber);
-  drawHBarChart('motivoChart',  motivoItems,  COLORS.blue);
+  drawHBarChart('clienteChart', clienteItems, COLORS.amber, {
+    onSelect: item => {
+      aplicarCrossFiltroCliente(item.label);
+      if (typeof abrirFichaCliente === 'function') abrirFichaCliente(item.label);
+    }
+  });
+  drawHBarChart('motivoChart', motivoItems, COLORS.blue, {
+    onSelect: item => aplicarCrossFiltroMotivo(item.label)
+  });
   drawVBarChart('notaChart',    notaItems);
 
   /* ---- Tabelas ---- */
@@ -602,31 +1048,166 @@ function classePillClass(classe) {
   return classe === 'A' ? 'pill-a' : classe === 'B' ? 'pill-b' : 'pill-c';
 }
 
-function renderJiraTable(jiraFiltrado) {
-  animateTableUpdate('jiraTable', () => {
+function _listaJiraFiltrada(jiraFiltrado) {
+  let lista = (jiraFiltrado || []).slice();
+  if (jiraClienteFiltroValue !== 'all') lista = lista.filter(t => t.cliente === jiraClienteFiltroValue);
+  if (jiraTipoFiltroValue    !== 'all') lista = lista.filter(t => t.tipo    === jiraTipoFiltroValue);
+  if (jiraPrioFiltroValue    !== 'all') lista = lista.filter(t => t.classe  === jiraPrioFiltroValue);
+  if (_crossFiltro.cliente) {
+    const alvo = _normNome(_crossFiltro.cliente);
+    lista = lista.filter(t => _normNome(t.cliente) === alvo);
+  }
+  return ordenarRegistrosTabela(lista, _estadoTabelas.jira.campo, _estadoTabelas.jira.direcao);
+}
+function _listaMultiFiltrada(multiFiltrado) {
+  let lista = (multiFiltrado || []).slice();
+  if (multiClienteFiltroValue !== 'all') lista = lista.filter(m => extrairClienteMulti(m.nome) === multiClienteFiltroValue);
+  if (multiMotivoFiltroValue  !== 'all') lista = lista.filter(m => m.motivo === multiMotivoFiltroValue);
+  if (multiNotaFiltroValue    !== 'all') {
+    if (multiNotaFiltroValue === 'sem-nota') {
+      lista = lista.filter(m => m.avaliacao === null || m.avaliacao === undefined);
+    } else {
+      lista = lista.filter(m => m.avaliacao !== null && m.avaliacao !== undefined &&
+        m.avaliacao.toString() === multiNotaFiltroValue);
+    }
+  }
+  if (_crossFiltro.cliente) {
+    const alvo = _normNome(_crossFiltro.cliente);
+    lista = lista.filter(m => _normNome(extrairClienteMulti(m.nome)) === alvo);
+  }
+  if (_crossFiltro.motivo) lista = lista.filter(m => m.motivo === _crossFiltro.motivo);
+  return ordenarRegistrosTabela(lista, _estadoTabelas.multi.campo, _estadoTabelas.multi.direcao);
+}
+
+function _atualizarControlesTabela(origem, paginaInfo) {
+  const prefixo = origem === 'jira' ? 'jira' : 'multi';
+  const contador = document.getElementById(`${prefixo}TabelaContador`);
+  const anterior = document.getElementById(`${prefixo}PaginaAnterior`);
+  const proxima = document.getElementById(`${prefixo}PaginaProxima`);
+  const info = document.getElementById(`${prefixo}PaginaInfo`);
+  const seletor = document.getElementById(`${prefixo}PorPagina`);
+  if (contador) {
+    contador.textContent = paginaInfo.total
+      ? `Mostrando ${paginaInfo.inicio}–${paginaInfo.fim} de ${paginaInfo.total}`
+      : 'Mostrando 0 de 0';
+  }
+  if (info) info.textContent = `Página ${paginaInfo.pagina} de ${paginaInfo.totalPaginas}`;
+  if (anterior) anterior.disabled = paginaInfo.pagina <= 1;
+  if (proxima) proxima.disabled = paginaInfo.pagina >= paginaInfo.totalPaginas;
+  if (seletor) seletor.value = String(paginaInfo.porPagina);
+  _atualizarIndicadoresOrdenacao(origem);
+}
+function _atualizarIndicadoresOrdenacao(origem) {
+  const tabela = document.getElementById(origem === 'jira' ? 'jiraTable' : 'multiTable');
+  if (!tabela) return;
+  const estado = _estadoTabelas[origem];
+  tabela.querySelectorAll('th[data-sort]').forEach(th => {
+    const ativo = th.dataset.sort === estado.campo;
+    th.setAttribute('aria-sort', ativo
+      ? (estado.direcao === 'asc' ? 'ascending' : 'descending') : 'none');
+    const indicador = th.querySelector('.sort-indicador');
+    if (indicador) indicador.textContent = ativo ? (estado.direcao === 'asc' ? ' ↑' : ' ↓') : ' ↕';
+  });
+}
+function _criarDetalheRegistro(origem, registro, colunas) {
+  const tr = document.createElement('tr');
+  tr.className = 'linha-detalhe';
+  const td = document.createElement('td');
+  td.colSpan = colunas;
+  const dl = document.createElement('dl');
+  dl.className = 'registro-detalhe';
+  const adicionar = (rotulo, valor) => {
+    const dt = document.createElement('dt'); dt.textContent = rotulo;
+    const dd = document.createElement('dd');
+    dd.textContent = valor === null || valor === undefined || valor === '' ? '—' : String(valor);
+    dl.append(dt, dd);
+  };
+  if (origem === 'jira') {
+    adicionar('Ticket', registro.ticket);
+    adicionar('Título', registro.titulo);
+    adicionar('Cliente', registro.cliente);
+    adicionar('Tipo', registro.tipo);
+    adicionar('Status', registro.status);
+    adicionar('Classe', registro.classe);
+    adicionar('Criado', registro.criado);
+    adicionar('Limite', registro.limite);
+    adicionar('Tempo', registro.tempo);
+    adicionar('SLA', typeof registro.sla === 'number' ? formatMinutesAsDuration(registro.sla) : 'sem SLA');
+  } else {
+    const duracao = calcTempoAtendimentoMin(registro.data, registro.dataFinalizacao);
+    adicionar('Protocolo', registro.protocolo);
+    adicionar('Cliente / contato', registro.nome);
+    adicionar('Motivo', registro.motivo);
+    adicionar('Início', registro.data);
+    adicionar('Finalização', registro.dataFinalizacao);
+    adicionar('Duração', duracao === null ? 'não calculável' : formatMinutesAsDuration(duracao));
+    adicionar('Avaliação', typeof registro.avaliacao === 'number'
+      ? registro.avaliacao.toFixed(1).replace('.', ',') : 'sem avaliação');
+  }
+  td.appendChild(dl);
+  tr.appendChild(td);
+  return tr;
+}
+function _botaoExpandir(origem, id, expandido) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn-expandir-registro';
+  btn.textContent = expandido ? '▾' : '▸';
+  btn.setAttribute('aria-expanded', expandido ? 'true' : 'false');
+  btn.setAttribute('aria-label', `${expandido ? 'Ocultar' : 'Ver'} detalhes de ${id}`);
+  btn.addEventListener('click', () => {
+    const estado = _estadoTabelas[origem];
+    const chave = String(id);
+    if (estado.expandidos.has(chave)) estado.expandidos.delete(chave);
+    else estado.expandidos.add(chave);
+    if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+    else renderMultiTable(_currentMulti, { animar: false });
+    document.querySelector(
+      `#${origem === 'jira' ? 'jiraTable' : 'multiTable'} tr[data-registro-id="${CSS.escape(chave)}"] .btn-expandir-registro`
+    )?.focus();
+  });
+  return btn;
+}
+
+/** Ajusta a página para o registro ficar visível (busca/SLA). */
+function prepararPaginaRegistro(origem, id) {
+  const lista = origem === 'jira' ? _listaJiraFiltrada(_currentJira) : _listaMultiFiltrada(_currentMulti);
+  const campo = origem === 'jira' ? 'ticket' : 'protocolo';
+  const indice = lista.findIndex(r => String(r[campo]) === String(id));
+  if (indice < 0) return false;
+  const estado = _estadoTabelas[origem];
+  estado.pagina = Math.floor(indice / estado.porPagina) + 1;
+  estado.expandidos.add(String(id));
+  if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+  else renderMultiTable(_currentMulti, { animar: false });
+  return true;
+}
+
+function renderJiraTable(jiraFiltrado, opcoes) {
+  const desenhar = () => {
     const tbody = document.querySelector('#jiraTable tbody');
+    if (!tbody) return;
     tbody.innerHTML = '';
+    const lista = _listaJiraFiltrada(jiraFiltrado);
+    const estado = _estadoTabelas.jira;
+    const pagina = paginarLista(lista, estado.pagina, estado.porPagina);
+    estado.pagina = pagina.pagina;
+    _atualizarControlesTabela('jira', pagina);
 
-    let lista = jiraFiltrado.slice().sort(
-      (a, b) => (parseBrDate(b.criado) || 0) - (parseBrDate(a.criado) || 0)
-    );
-    if (jiraClienteFiltroValue !== 'all') lista = lista.filter(t => t.cliente === jiraClienteFiltroValue);
-    if (jiraTipoFiltroValue    !== 'all') lista = lista.filter(t => t.tipo    === jiraTipoFiltroValue);
-    if (jiraPrioFiltroValue    !== 'all') lista = lista.filter(t => t.classe  === jiraPrioFiltroValue);
-
-    if (lista.length === 0) {
+    if (!pagina.total) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="7" style="text-align:center;color:var(--mute);padding:20px;">Sem registros para o período selecionado</td>`;
+      tr.innerHTML = '<td colspan="7" class="tabela-vazia">Sem registros para o período/filtros selecionados</td>';
       tbody.appendChild(tr);
       return;
     }
-    lista.forEach((t, index) => {
+    pagina.itens.forEach((t, index) => {
+      const expandido = estado.expandidos.has(String(t.ticket));
       const tr = document.createElement('tr');
-      tr.style.animationDelay = `${index * 0.03}s`;
+      tr.style.animationDelay = `${Math.min(index, 12) * 0.03}s`;
       tr.className = 'table-row-animate';
       tr.dataset.registroId = t.ticket;
       tr.innerHTML = `
-        <td class="mono">${escapeHtml(t.ticket)}</td>
+        <td class="mono celula-id"></td>
         <td class="titulo-cell">${escapeHtml(t.titulo)}</td>
         <td>${escapeHtml(t.tipo)}</td>
         <td>${escapeHtml(t.cliente)}</td>
@@ -634,9 +1215,15 @@ function renderJiraTable(jiraFiltrado) {
         <td><span class="pill ${classePillClass(t.classe)}">${escapeHtml(t.classe)}</span></td>
         <td class="mono">${escapeHtml(t.tempo)}</td>
       `;
+      const celulaId = tr.querySelector('.celula-id');
+      celulaId.append(_botaoExpandir('jira', t.ticket, expandido),
+        document.createTextNode(String(t.ticket ?? '')));
       tbody.appendChild(tr);
+      if (expandido) tbody.appendChild(_criarDetalheRegistro('jira', t, 7));
     });
-  });
+  };
+  if (opcoes && opcoes.animar === false) desenhar();
+  else animateTableUpdate('jiraTable', desenhar);
 }
 
 function rebuildJiraFilters(jiraFiltrado) {
@@ -680,33 +1267,27 @@ function extrairClienteMulti(nome) {
   return partes[0].trim() || 'Não identificado';
 }
 
-function renderMultiTable(multiFiltrado) {
-  animateTableUpdate('multiTable', () => {
+function renderMultiTable(multiFiltrado, opcoes) {
+  const desenhar = () => {
     const tbody = document.querySelector('#multiTable tbody');
+    if (!tbody) return;
     tbody.innerHTML = '';
+    const lista = _listaMultiFiltrada(multiFiltrado);
+    const estado = _estadoTabelas.multi;
+    const pagina = paginarLista(lista, estado.pagina, estado.porPagina);
+    estado.pagina = pagina.pagina;
+    _atualizarControlesTabela('multi', pagina);
 
-    let lista = multiFiltrado.slice().sort(
-      (a, b) => (parseBrDate(b.data) || 0) - (parseBrDate(a.data) || 0)
-    );
-    if (multiClienteFiltroValue !== 'all') lista = lista.filter(m => extrairClienteMulti(m.nome) === multiClienteFiltroValue);
-    if (multiMotivoFiltroValue  !== 'all') lista = lista.filter(m => m.motivo === multiMotivoFiltroValue);
-    if (multiNotaFiltroValue    !== 'all') {
-      if (multiNotaFiltroValue === 'sem-nota') {
-        lista = lista.filter(m => m.avaliacao === null || m.avaliacao === undefined);
-      } else {
-        lista = lista.filter(m => m.avaliacao !== null && m.avaliacao !== undefined && m.avaliacao.toString() === multiNotaFiltroValue);
-      }
-    }
-
-    if (lista.length === 0) {
+    if (!pagina.total) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="5" style="text-align:center;color:var(--mute);padding:20px;">Sem registros para o período selecionado</td>`;
+      tr.innerHTML = '<td colspan="5" class="tabela-vazia">Sem registros para o período/filtros selecionados</td>';
       tbody.appendChild(tr);
       return;
     }
-    lista.forEach((m, index) => {
+    pagina.itens.forEach((m, index) => {
+      const expandido = estado.expandidos.has(String(m.protocolo));
       const tr = document.createElement('tr');
-      tr.style.animationDelay = `${index * 0.03}s`;
+      tr.style.animationDelay = `${Math.min(index, 12) * 0.03}s`;
       tr.className = 'table-row-animate';
       tr.dataset.registroId = m.protocolo;
       let notaHtml = '<span class="nota-vazia">—</span>';
@@ -714,15 +1295,21 @@ function renderMultiTable(multiFiltrado) {
         notaHtml = `<span class="${m.avaliacao >= 9 ? 'nota-alta' : 'nota-baixa'}">${m.avaliacao.toFixed(1)}</span>`;
       }
       tr.innerHTML = `
-        <td class="mono">${escapeHtml(m.protocolo)}</td>
-        <td>${m.nome ? escapeHtml(m.nome) : '<span style="color:var(--mute)">—</span>'}</td>
+        <td class="mono celula-id"></td>
+        <td>${m.nome ? escapeHtml(m.nome) : '<span class="texto-suave">—</span>'}</td>
         <td>${escapeHtml(m.motivo)}</td>
         <td class="mono">${escapeHtml(m.data)}</td>
         <td>${notaHtml}</td>
       `;
+      const celulaId = tr.querySelector('.celula-id');
+      celulaId.append(_botaoExpandir('multi', m.protocolo, expandido),
+        document.createTextNode(String(m.protocolo ?? '')));
       tbody.appendChild(tr);
+      if (expandido) tbody.appendChild(_criarDetalheRegistro('multi', m, 5));
     });
-  });
+  };
+  if (opcoes && opcoes.animar === false) desenhar();
+  else animateTableUpdate('multiTable', desenhar);
 }
 
 function rebuildMultiFilters(multiFiltrado) {
@@ -766,30 +1353,98 @@ function rebuildMultiFilters(multiFiltrado) {
 let _currentJira  = getAllJira();
 let _currentMulti = getAllMulti();
 
+function _aoMudarFiltroTabela(origem) {
+  _estadoTabelas[origem].pagina = 1;
+  if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+  else renderMultiTable(_currentMulti, { animar: false });
+}
 document.getElementById('jiraClienteFiltro').addEventListener('change', e => {
   jiraClienteFiltroValue = e.target.value;
-  renderJiraTable(_currentJira);
+  if (_crossFiltro.cliente) { _crossFiltro.cliente = null; atualizarChipCrossFiltro(); }
+  _aoMudarFiltroTabela('jira');
 });
 document.getElementById('jiraTipoFiltro').addEventListener('change', e => {
   jiraTipoFiltroValue = e.target.value;
-  renderJiraTable(_currentJira);
+  _aoMudarFiltroTabela('jira');
 });
 document.getElementById('jiraPrioFiltro').addEventListener('change', e => {
   jiraPrioFiltroValue = e.target.value;
-  renderJiraTable(_currentJira);
+  _aoMudarFiltroTabela('jira');
 });
 document.getElementById('multiClienteFiltro').addEventListener('change', e => {
   multiClienteFiltroValue = e.target.value;
-  renderMultiTable(_currentMulti);
+  if (_crossFiltro.cliente) { _crossFiltro.cliente = null; atualizarChipCrossFiltro(); }
+  _aoMudarFiltroTabela('multi');
 });
 document.getElementById('multiMotivoFiltro').addEventListener('change', e => {
   multiMotivoFiltroValue = e.target.value;
-  renderMultiTable(_currentMulti);
+  if (_crossFiltro.motivo) { _crossFiltro.motivo = null; atualizarChipCrossFiltro(); }
+  _aoMudarFiltroTabela('multi');
 });
 document.getElementById('multiNotaFiltro').addEventListener('change', e => {
   multiNotaFiltroValue = e.target.value;
-  renderMultiTable(_currentMulti);
+  _aoMudarFiltroTabela('multi');
 });
+document.getElementById('btnLimparCrossFiltro')?.addEventListener('click', () => {
+  limparCrossFiltro();
+  renderJiraTable(_currentJira, { animar: false });
+  renderMultiTable(_currentMulti, { animar: false });
+});
+
+/* Cabeçalhos ordenáveis + controles de paginação */
+function _configurarTabela(origem) {
+  const tabela = document.getElementById(origem === 'jira' ? 'jiraTable' : 'multiTable');
+  if (!tabela) return;
+  tabela.querySelectorAll('th[data-sort]').forEach(th => {
+    const rotulo = th.textContent.trim();
+    th.textContent = '';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sort-btn';
+    btn.setAttribute('aria-label', `Ordenar por ${rotulo}`);
+    const texto = document.createElement('span');
+    texto.textContent = rotulo;
+    const indicador = document.createElement('span');
+    indicador.className = 'sort-indicador';
+    indicador.setAttribute('aria-hidden', 'true');
+    indicador.textContent = ' ↕';
+    btn.append(texto, indicador);
+    btn.addEventListener('click', () => {
+      const estado = _estadoTabelas[origem];
+      if (estado.campo === th.dataset.sort) {
+        estado.direcao = estado.direcao === 'asc' ? 'desc' : 'asc';
+      } else {
+        estado.campo = th.dataset.sort;
+        estado.direcao = ['criado', 'data', 'tempo', 'avaliacao'].includes(estado.campo) ? 'desc' : 'asc';
+      }
+      estado.pagina = 1;
+      if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+      else renderMultiTable(_currentMulti, { animar: false });
+    });
+    th.appendChild(btn);
+  });
+  const prefixo = origem;
+  document.getElementById(`${prefixo}PorPagina`)?.addEventListener('change', e => {
+    _estadoTabelas[origem].porPagina = parseInt(e.target.value, 10) || 25;
+    _estadoTabelas[origem].pagina = 1;
+    if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+    else renderMultiTable(_currentMulti, { animar: false });
+  });
+  document.getElementById(`${prefixo}PaginaAnterior`)?.addEventListener('click', () => {
+    _estadoTabelas[origem].pagina = Math.max(1, _estadoTabelas[origem].pagina - 1);
+    if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+    else renderMultiTable(_currentMulti, { animar: false });
+  });
+  document.getElementById(`${prefixo}PaginaProxima`)?.addEventListener('click', () => {
+    _estadoTabelas[origem].pagina += 1;
+    if (origem === 'jira') renderJiraTable(_currentJira, { animar: false });
+    else renderMultiTable(_currentMulti, { animar: false });
+  });
+  _atualizarIndicadoresOrdenacao(origem);
+}
+_configurarTabela('jira');
+_configurarTabela('multi');
+atualizarChipCrossFiltro();
 
 /* ==========================================================
    FILTRO DE PERÍODO
@@ -903,6 +1558,9 @@ function aplicarFiltro() {
   multiClienteFiltroValue = 'all';
   multiMotivoFiltroValue  = 'all';
   multiNotaFiltroValue    = 'all';
+  limparCrossFiltro();
+  _estadoTabelas.jira.expandidos.clear();
+  _estadoTabelas.multi.expandidos.clear();
 
   atualizarVisibilidadeOrigem();
   atualizarFooter(modo);
@@ -1282,12 +1940,17 @@ function aplicarFiltrosComp(jira, multi) {
   return { jira: j, multi: m };
 }
 
+/* Médias SEM arredondar: a variação % da comparação tem de usar o
+   mesmo cálculo da tendência dos KPIs do topo (melhorias.js
+   _metricas, também sem arredondar). Arredondar a nota média para
+   2 casas aqui fazia nov×out mostrar 0,3% no card e 0,4% no KPI.
+   O arredondamento acontece só na exibição (toFixed/formatadores). */
 function calcMetricasJira(jira) {
   const sla = jira.filter(t => typeof t.sla === 'number' && t.sla >= 0);
   return {
     chamados:   jira.length,
     concluidos: jira.filter(t => t.status === 'Concluido').length,
-    slaMedio:   sla.length ? Math.round(sla.reduce((a, t) => a + t.sla, 0) / sla.length) : null
+    slaMedio:   sla.length ? sla.reduce((a, t) => a + t.sla, 0) / sla.length : null
   };
 }
 
@@ -1296,8 +1959,8 @@ function calcMetricasMulti(multi) {
   const tempos = multi.map(m => calcTempoAtendimentoMin(m.data, m.dataFinalizacao)).filter(v => v !== null && v >= 0);
   return {
     atendimentos: multi.length,
-    notaMedia:    notas.length  ? parseFloat((notas.reduce((a, b) => a + b.avaliacao, 0) / notas.length).toFixed(2)) : null,
-    tempoMedio:   tempos.length ? Math.round(tempos.reduce((a, b) => a + b, 0) / tempos.length) : null
+    notaMedia:    notas.length  ? notas.reduce((a, b) => a + b.avaliacao, 0) / notas.length : null,
+    tempoMedio:   tempos.length ? tempos.reduce((a, b) => a + b, 0) / tempos.length : null
   };
 }
 
@@ -1386,7 +2049,7 @@ function criarCompCardMultiMes(labelTitulo, entradas, formatFn, gridEl, delay) {
           const pct = ((e.val - prev) / prev) * 100;
           const sign = pct > 0 ? '↑' : pct < 0 ? '↓' : '=';
           const cls  = pct > 0 ? 'comp-delta-up' : pct < 0 ? 'comp-delta-down' : 'comp-delta-neutral';
-          pctHTML = `<span class="comp-card-pct ${cls}">${sign} ${Math.abs(pct).toFixed(1)}%</span>`;
+          pctHTML = `<span class="comp-card-pct ${cls}">${sign} ${Math.abs(pct).toFixed(1).replace('.', ',')}%</span>`;
         }
       }
     }
@@ -1520,7 +2183,46 @@ function criarBlocoLinhas(titulo, labels, series, wrap) {
   block.appendChild(filtrosEl);
 
   const canvas = document.createElement('canvas');
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label',
+    `${titulo}. ` + series.map(s =>
+      `${s.nome}: ` + labels.map((rotulo, i) => {
+        const fmt = s.formatFn || (v => v !== null ? String(v) : '—');
+        return `${rotulo} ${fmt(s.valores[i])}`;
+      }).join(', ')).join('. ') + '.');
   block.appendChild(canvas);
+
+  const alternativa = document.createElement('details');
+  alternativa.className = 'grafico-alternativa';
+  const sumario = document.createElement('summary');
+  sumario.textContent = 'Ver dados em tabela';
+  alternativa.appendChild(sumario);
+  const tabelaAlt = document.createElement('table');
+  tabelaAlt.className = 'grafico-alternativa-tabela';
+  const thead = document.createElement('thead');
+  const trHead = document.createElement('tr');
+  ['Série', ...labels].forEach(texto => {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = texto;
+    trHead.appendChild(th);
+  });
+  thead.appendChild(trHead);
+  const tbodyAlt = document.createElement('tbody');
+  series.forEach(s => {
+    const tr = document.createElement('tr');
+    const fmt = s.formatFn || (v => v !== null ? String(v) : '—');
+    [s.nome, ...s.valores.map(v => fmt(v))].forEach((texto, idx) => {
+      const celula = document.createElement(idx === 0 ? 'th' : 'td');
+      if (idx === 0) celula.scope = 'row';
+      celula.textContent = texto;
+      tr.appendChild(celula);
+    });
+    tbodyAlt.appendChild(tr);
+  });
+  tabelaAlt.append(thead, tbodyAlt);
+  alternativa.appendChild(tabelaAlt);
+  block.appendChild(alternativa);
 
   const legend = document.createElement('div');
   legend.className = 'comp-chart-legend';
@@ -1554,6 +2256,44 @@ function criarBlocoLinhas(titulo, labels, series, wrap) {
 }
 
 /* -- Renderização do canvas de linhas -- */
+
+/**
+ * Resolve a posição vertical dos rótulos de valor para nenhum
+ * ficar sobre o outro. Cada rótulo: {x, y, largura} (y = base do
+ * texto, textBaseline 'bottom'). Rótulos cujas caixas se cruzam
+ * na horizontal são empilhados com folga mínima; o conjunto é
+ * mantido dentro de [yMin, yMax]. Muda só o y, na ordem dada.
+ * Função pura (testável sem canvas).
+ */
+function resolverRotulosGrafico(rotulos, yMin, yMax, folga) {
+  const gap = folga || 12;
+  const ordenados = [...rotulos].sort((a, b) => a.y - b.y);
+  for (let rodada = 0; rodada < 60; rodada++) {
+    let mexeu = false;
+    for (let i = 0; i < ordenados.length; i++) {
+      for (let j = i + 1; j < ordenados.length; j++) {
+        const a = ordenados[i], b = ordenados[j];
+        const cruzamX = Math.abs(a.x - b.x) < (a.largura + b.largura) / 2 + 2;
+        if (cruzamX && b.y - a.y < gap) {
+          b.y = a.y + gap;
+          mexeu = true;
+        }
+      }
+    }
+    if (!mexeu) break;
+    ordenados.sort((a, b) => a.y - b.y);
+  }
+  // Traz de volta para dentro da área: sobe o bloco inteiro se
+  // estourou embaixo, depois desce se estourou em cima.
+  if (ordenados.length) {
+    const maiorY = Math.max(...ordenados.map(r => r.y));
+    if (maiorY > yMax) ordenados.forEach(r => { r.y -= (maiorY - yMax); });
+    const menorY = Math.min(...ordenados.map(r => r.y));
+    if (menorY < yMin) ordenados.forEach(r => { r.y += (yMin - menorY); });
+    ordenados.forEach(r => { r.y = Math.min(Math.max(r.y, yMin), yMax); });
+  }
+  return rotulos;
+}
 
 function desenharLinhasComparativas(ctx) {
   const { canvas, block, dados } = ctx;
@@ -1646,9 +2386,12 @@ function desenharLinhasComparativas(ctx) {
   labels.forEach((_, i) => { c.moveTo(xPos(i), padTop); c.lineTo(xPos(i), padTop + chartH); });
   c.stroke();
 
-  // Séries
+  // Séries (traço distinto por série: quando as linhas normalizadas
+  // coincidem, dá para distinguir quem é quem)
+  const TRACOS = [[], [7, 4], [2, 3], [10, 4, 2, 4]];
   ctx.hitZones = [];
-  todasAsSeries.forEach(serie => {
+  const rotulosValor = [];
+  todasAsSeries.forEach((serie, si) => {
     const { pontos, cor } = serie;
     const validos = pontos.filter(Boolean);
     if (!validos.length) return;
@@ -1673,15 +2416,17 @@ function desenharLinhasComparativas(ctx) {
     c.shadowColor = 'rgba(0,0,0,.12)'; c.shadowBlur = 4; c.shadowOffsetY = 1;
     c.beginPath(); c.strokeStyle = cor; c.lineWidth = mobile ? 2 : 2.5;
     c.lineCap = 'round'; c.lineJoin = 'round';
+    c.setLineDash(TRACOS[si % TRACOS.length]);
     c.moveTo(validos[0].x, validos[0].y);
     for (let k = 1; k < validos.length; k++) {
       const p0 = validos[k-1], p1 = validos[k];
       c.bezierCurveTo((p0.x+p1.x)/2, p0.y, (p0.x+p1.x)/2, p1.y, p1.x, p1.y);
     }
     c.stroke();
+    c.setLineDash([]);
     c.shadowColor = 'transparent'; c.shadowBlur = 0; c.shadowOffsetY = 0;
 
-    // Pontos + rótulos
+    // Pontos (rótulos são desenhados depois, já sem sobreposição)
     validos.forEach(p => {
       const fmt = serie.formatFn || (v => v !== null ? String(v) : '—');
       c.beginPath(); c.arc(p.x, p.y, mobile ? 7 : 9, 0, Math.PI * 2);
@@ -1689,11 +2434,33 @@ function desenharLinhasComparativas(ctx) {
       c.beginPath(); c.arc(p.x, p.y, mobile ? 3.5 : 4.5, 0, Math.PI * 2);
       c.fillStyle = cor; c.strokeStyle = '#fff'; c.lineWidth = 1.5;
       c.fill(); c.stroke();
-      c.fillStyle = cor; c.font = `600 ${mobile ? 8.5 : 9.5}px ${FONT}`;
-      c.textAlign = 'center'; c.textBaseline = 'bottom';
-      c.fillText(fmt(p.val), p.x, p.y - (mobile ? 12 : 15));
+      c.font = `600 ${mobile ? 8.5 : 9.5}px ${FONT}`;
+      const texto = fmt(p.val);
+      rotulosValor.push({
+        x: p.x, y: p.y - (mobile ? 12 : 15), yPonto: p.y,
+        largura: c.measureText(texto).width, texto, cor
+      });
       ctx.hitZones.push({ px: p.x, py: p.y, r: mobile ? 16 : 20, label: p.label, val: p.val, serie });
     });
+  });
+
+  // Rótulos de valor sem sobreposição: empilha os que cruzariam,
+  // com halo para ler sobre as linhas e fio-guia quando o rótulo
+  // precisou sair de perto do ponto.
+  resolverRotulosGrafico(rotulosValor, 12, padTop + chartH - 2, mobile ? 11 : 12);
+  const corHalo = getComputedStyle(document.documentElement)
+    .getPropertyValue('--panel').trim() || '#fff';
+  rotulosValor.forEach(r => {
+    if (Math.abs(r.y - (r.yPonto - (mobile ? 12 : 15))) > 14) {
+      c.beginPath(); c.strokeStyle = r.cor + '88'; c.lineWidth = 1;
+      c.moveTo(r.x, r.y + 2); c.lineTo(r.x, r.yPonto - 6); c.stroke();
+    }
+    c.font = `600 ${mobile ? 8.5 : 9.5}px ${FONT}`;
+    c.textAlign = 'center'; c.textBaseline = 'bottom';
+    c.lineWidth = 3; c.strokeStyle = corHalo; c.lineJoin = 'round';
+    c.strokeText(r.texto, r.x, r.y);
+    c.fillStyle = r.cor;
+    c.fillText(r.texto, r.x, r.y);
   });
 
   // Rótulos eixo X
@@ -1747,7 +2514,7 @@ function tratarHoverComp(e, ctx) {
       else if (serie.unidade === 'nota')    { dTxt = `${diff >= 0 ? '+' : ''}${diff.toFixed(2)}`; }
       else                                   { dTxt = `${diff >= 0 ? '+' : ''}${diff}`; }
       let pct = '';
-      if (valPrev !== 0)   pct = ` (${((diff / valPrev) * 100).toFixed(1)}%)`;
+      if (valPrev !== 0)   pct = ` (${((diff / valPrev) * 100).toFixed(1).replace('.', ',')}%)`;
       else if (diff !== 0) pct = ' (N/A%)';
       const icon = diff > 0 ? '↑' : diff < 0 ? '↓' : '=';
       const cls  = diff > 0 ? 'comp-tooltip-up' : diff < 0 ? 'comp-tooltip-down' : 'comp-tooltip-same';
@@ -1774,10 +2541,10 @@ function limparHoverComp(ctx) { ctx.pontoAtivo = null; }
 /* ---------- Formato curto de minutos ---------- */
 function formatMinutesShort(min) {
   if (min === null || min === undefined || !isFinite(min)) return '—';
-  const abs   = Math.abs(min);
+  const abs   = Math.round(Math.abs(min));
   const days  = Math.floor(abs / 1440);
   const hours = Math.floor((abs % 1440) / 60);
-  const mins  = Math.round(abs % 60);
+  const mins  = abs % 60;
   if (days > 0) return `${days}d${hours}h`;
   if (hours > 0) return mins > 0 ? `${hours}h${mins}m` : `${hours}h`;
   return `${mins}m`;

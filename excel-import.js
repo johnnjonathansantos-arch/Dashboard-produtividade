@@ -535,6 +535,155 @@ function deduplicarMulti(existentes, novos) {
 }
 
 /* ==========================================================
+   UPSERT: novos × atualizados × inalterados × ignorados
+   Repetidos dentro do arquivo: vale a ÚLTIMA ocorrência
+   (campo a campo, sem apagar valor anterior com vazio);
+   as ocorrências anteriores contam como ignoradas.
+   Campo vazio/ausente na planilha nunca apaga o valor atual.
+   ========================================================== */
+
+const _CAMPOS_UPSERT = {
+  jira: [
+    ['titulo', 'Título'], ['tipo', 'Tipo'], ['cliente', 'Cliente'],
+    ['status', 'Status'], ['criado', 'Criado'], ['limite', 'Limite'],
+    ['tempo', 'Tempo'], ['classe', 'Classe'], ['sla', 'SLA']
+  ],
+  multi: [
+    ['motivo', 'Motivo'], ['nome', 'Cliente / contato'], ['data', 'Início'],
+    ['dataFinalizacao', 'Finalização'], ['avaliacao', 'Avaliação']
+  ]
+};
+
+function _chaveRegistroImportacao(origem, registro) {
+  return String((origem === 'jira' ? registro?.ticket : registro?.protocolo) ?? '');
+}
+function _camposPresentesImportacao(origem, colMap) {
+  const mapa = colMap || {};
+  const presentes = new Set();
+  if (origem === 'jira') {
+    ['ticket', 'titulo', 'tipo', 'status', 'criado', 'limite', 'classe', 'sla', 'cliente']
+      .forEach(campo => { if (mapa[campo] !== undefined) presentes.add(campo); });
+    if (presentes.has('titulo')) presentes.add('cliente'); // cliente deriva do título
+    if (presentes.has('criado') || presentes.has('limite')) presentes.add('tempo');
+  } else {
+    if (mapa.protocolo !== undefined) presentes.add('protocolo');
+    if (mapa.motivo !== undefined) presentes.add('motivo');
+    if (mapa.nome !== undefined || mapa.cliente !== undefined || mapa.contato !== undefined) {
+      presentes.add('nome');
+    }
+    if (mapa.data !== undefined || mapa.inicio !== undefined) presentes.add('data');
+    if (mapa.datafim !== undefined || mapa.fim !== undefined || mapa.encerramento !== undefined) {
+      presentes.add('dataFinalizacao');
+    }
+    if (mapa.avaliacao !== undefined || mapa.nota !== undefined) presentes.add('avaliacao');
+  }
+  return [...presentes];
+}
+function _valorVazioImportacao(valor) {
+  return valor === null || valor === undefined || valor === '' || valor === '—';
+}
+function _semMetadadosImportacao(registro) {
+  const limpo = { ...(registro || {}) };
+  delete limpo._camposPresentes;
+  return limpo;
+}
+/**
+ * Mescla o registro importado sobre o atual. Só campos presentes na
+ * planilha e com valor não vazio sobrescrevem; o resto é preservado.
+ */
+function _mesclarRegistroImportacao(origem, anterior, novo, camposPresentes) {
+  if (!anterior) return _semMetadadosImportacao(novo);
+  const presentes = camposPresentes
+    ? new Set(camposPresentes)
+    : new Set(_CAMPOS_UPSERT[origem].map(([campo]) => campo));
+  const resultado = { ...anterior };
+  _CAMPOS_UPSERT[origem].forEach(([campo]) => {
+    if (presentes.has(campo) && !_valorVazioImportacao(novo?.[campo])) {
+      resultado[campo] = novo[campo];
+    }
+  });
+  return _semMetadadosImportacao(resultado);
+}
+function _formatarValorDiff(campo, valor) {
+  if (_valorVazioImportacao(valor)) return '—';
+  if (campo === 'sla' && typeof valor === 'number') {
+    return typeof formatMinutesAsDuration === 'function'
+      ? formatMinutesAsDuration(valor) : `${valor} min`;
+  }
+  if (campo === 'avaliacao' && typeof valor === 'number') {
+    return valor.toFixed(1).replace('.', ',');
+  }
+  return String(valor);
+}
+function _diffRegistroImportacao(origem, anterior, depois) {
+  const diff = [];
+  _CAMPOS_UPSERT[origem].forEach(([campo, rotulo]) => {
+    const antes = anterior?.[campo];
+    const agora = depois?.[campo];
+    const iguais = (typeof antes === 'number' && typeof agora === 'number')
+      ? antes === agora
+      : String(antes ?? '') === String(agora ?? '');
+    if (!iguais) {
+      diff.push({
+        campo,
+        rotulo,
+        antes: _formatarValorDiff(campo, antes),
+        depois: _formatarValorDiff(campo, agora)
+      });
+    }
+  });
+  return diff;
+}
+/**
+ * Classifica os registros do arquivo contra os existentes.
+ * Função pura: não grava nada.
+ */
+function _classificarImportacao(origem, existentes, registros) {
+  const existentesPorChave = new Map();
+  (existentes || []).forEach(r => existentesPorChave.set(_chaveRegistroImportacao(origem, r), r));
+
+  // Repetidos no arquivo: última ocorrência vence (merge campo a campo).
+  const candidatos = new Map();
+  const repetidos = [];
+  (registros || []).forEach(registro => {
+    const chave = _chaveRegistroImportacao(origem, registro);
+    if (candidatos.has(chave)) {
+      repetidos.push({ id: chave, motivo: 'repetido dentro do arquivo (vale a última ocorrência)' });
+      const anteriorArquivo = candidatos.get(chave);
+      candidatos.set(chave, {
+        ..._mesclarRegistroImportacao(origem, anteriorArquivo, registro, registro._camposPresentes),
+        _camposPresentes: [...new Set([
+          ...(anteriorArquivo._camposPresentes || []),
+          ...(registro._camposPresentes || [])
+        ])]
+      });
+    } else {
+      candidatos.set(chave, registro);
+    }
+  });
+
+  const novos = [];
+  const atualizados = [];
+  const inalterados = [];
+  candidatos.forEach((registro, chave) => {
+    const existente = existentesPorChave.get(chave);
+    if (!existente) {
+      novos.push(_semMetadadosImportacao(registro));
+      return;
+    }
+    const mesclado = _mesclarRegistroImportacao(
+      origem, existente, registro, registro._camposPresentes);
+    const diff = _diffRegistroImportacao(origem, existente, mesclado);
+    if (diff.length) {
+      atualizados.push({ id: chave, registro: mesclado, anterior: existente, diff });
+    } else {
+      inalterados.push({ id: chave, registro: mesclado });
+    }
+  });
+  return { novos, atualizados, inalterados, repetidos };
+}
+
+/* ==========================================================
    INTERFACE DE IMPORTAÇÃO
    ========================================================== */
 
@@ -616,7 +765,8 @@ const MAPA_COLUNAS_MULTI = {
 
 /**
  * Analisa o arquivo sem gravar nada.
- * @returns {{origem:string, unicos:Array, duplicados:Array,
+ * @returns {{origem:string, novos:Array, atualizados:Array,
+ *            inalterados:Array, repetidos:Array,
  *            ignoradas:Array<{linha:string,motivo:string}>,
  *            linhasVazias:number, avisos:string[], mesDetectado:string}}
  */
@@ -649,6 +799,7 @@ async function analisarArquivoImportacao(file, origem, mesRef) {
         ? normalizarRegistroJira(rows[i], colMap, _extrairClienteJiraFn)
         : normalizarRegistroMulti(rows[i], colMap);
       if (reg) {
+        reg._camposPresentes = _camposPresentesImportacao(origem, colMap);
         registros.push(reg);
       } else {
         ignoradas.push({
@@ -674,26 +825,24 @@ async function analisarArquivoImportacao(file, origem, mesRef) {
       registros.map(r => origem === 'jira' ? r.criado : r.data)) || '';
   }
 
-  // Duplicados: contra a base+importados e dentro do próprio arquivo
+  // Upsert: separa novos, atualizados (com diff), inalterados e
+  // repetidos dentro do arquivo (vale a última ocorrência).
   const existentes = origem === 'jira' ? getAllJira() : getAllMulti();
-  const chave = r => origem === 'jira' ? r.ticket : r.protocolo;
-  const chavesExistentes = new Set(existentes.map(chave));
-  const vistosNoArquivo = new Set();
-  const unicos = [];
-  const duplicados = [];
-  for (const r of registros) {
-    const k = chave(r);
-    if (chavesExistentes.has(k)) {
-      duplicados.push({ id: k, motivo: 'já existe no painel' });
-    } else if (vistosNoArquivo.has(k)) {
-      duplicados.push({ id: k, motivo: 'repetido dentro do arquivo' });
-    } else {
-      vistosNoArquivo.add(k);
-      unicos.push(r);
-    }
-  }
+  const classificacao = _classificarImportacao(origem, existentes, registros);
 
-  return { origem, unicos, duplicados, ignoradas, linhasVazias, avisos, mesDetectado };
+  return {
+    origem,
+    novos: classificacao.novos,
+    atualizados: classificacao.atualizados,
+    inalterados: classificacao.inalterados,
+    repetidos: classificacao.repetidos,
+    // Compatibilidade com o nome antigo usado na prévia/confirmação:
+    unicos: classificacao.novos,
+    ignoradas,
+    linhasVazias,
+    avisos,
+    mesDetectado
+  };
 }
 
 let _analisePendente = null;
@@ -717,6 +866,7 @@ function mostrarPreviewImportacao(analise) {
     (analise.mesDetectado ? ` · mês predominante: ${labelMes(analise.mesDetectado)}` : '');
   box.appendChild(titulo);
 
+  const ignorados = analise.ignoradas.length + analise.repetidos.length;
   const resumo = document.createElement('ul');
   resumo.className = 'import-preview-resumo';
   const item = (texto, cls) => {
@@ -725,13 +875,18 @@ function mostrarPreviewImportacao(analise) {
     li.textContent = texto;
     resumo.appendChild(li);
   };
-  item(`✓ ${analise.unicos.length} registro(s) novo(s) serão importados`, 'is-ok');
-  if (analise.duplicados.length) {
-    item(`↷ ${analise.duplicados.length} duplicado(s) serão ignorados ` +
-      `(ex.: ${analise.duplicados.slice(0, 3).map(d => d.id).join(', ')})`, 'is-warn');
+  item(`✓ ${analise.novos.length} registro(s) novo(s) serão importados`, 'is-ok');
+  item(`↻ ${analise.atualizados.length} registro(s) existente(s) serão atualizados`,
+    analise.atualizados.length ? 'is-ok' : 'is-detalhe');
+  item(`= ${analise.inalterados.length} registro(s) já estão iguais (nada muda)`, 'is-detalhe');
+  if (ignorados) {
+    item(`✕ ${ignorados} linha(s) serão ignoradas`, 'is-warn');
+  }
+  if (analise.repetidos.length) {
+    item(`• ${analise.repetidos.length} repetido(s) dentro do arquivo — vale a última ocorrência`, 'is-detalhe');
   }
   if (analise.ignoradas.length) {
-    item(`✕ ${analise.ignoradas.length} linha(s) inválida(s) serão ignoradas`, 'is-error');
+    item(`• ${analise.ignoradas.length} linha(s) inválida(s)`, 'is-detalhe');
     analise.ignoradas.slice(0, 5).forEach(ig =>
       item(`• ${ig.linha}: ${ig.motivo}`, 'is-detalhe'));
     if (analise.ignoradas.length > 5) {
@@ -740,16 +895,40 @@ function mostrarPreviewImportacao(analise) {
   }
   if (analise.linhasVazias) item(`· ${analise.linhasVazias} linha(s) vazia(s)`, 'is-detalhe');
   analise.avisos.forEach(a => item(`⚠ ${a}`, 'is-warn'));
+  item('Campo vazio na planilha não apaga o valor atual do painel.', 'is-detalhe');
   box.appendChild(resumo);
 
-  if (analise.unicos.length) {
+  if (analise.atualizados.length) {
+    const diffTitulo = document.createElement('p');
+    diffTitulo.className = 'import-preview-amostra-titulo';
+    diffTitulo.textContent = 'Exemplos de atualização (antes → depois):';
+    box.appendChild(diffTitulo);
+    const diffLista = document.createElement('ul');
+    diffLista.className = 'import-preview-amostra import-preview-diff';
+    analise.atualizados.slice(0, 5).forEach(atualizacao => {
+      const li = document.createElement('li');
+      const mudancas = atualizacao.diff.slice(0, 4)
+        .map(d => `${d.rotulo}: ${d.antes} → ${d.depois}`).join(' · ');
+      li.textContent = `${atualizacao.id} · ${mudancas}` +
+        (atualizacao.diff.length > 4 ? ` · +${atualizacao.diff.length - 4} campo(s)` : '');
+      diffLista.appendChild(li);
+    });
+    if (analise.atualizados.length > 5) {
+      const li = document.createElement('li');
+      li.textContent = `… e mais ${analise.atualizados.length - 5} atualização(ões)`;
+      diffLista.appendChild(li);
+    }
+    box.appendChild(diffLista);
+  }
+
+  if (analise.novos.length) {
     const amostraTitulo = document.createElement('p');
     amostraTitulo.className = 'import-preview-amostra-titulo';
-    amostraTitulo.textContent = 'Primeiros registros:';
+    amostraTitulo.textContent = 'Primeiros registros novos:';
     box.appendChild(amostraTitulo);
     const amostra = document.createElement('ul');
     amostra.className = 'import-preview-amostra';
-    analise.unicos.slice(0, 5).forEach(r => {
+    analise.novos.slice(0, 5).forEach(r => {
       const li = document.createElement('li');
       li.textContent = analise.origem === 'jira'
         ? `${r.ticket} · ${r.cliente || '—'} · ${r.titulo || ''}`
@@ -759,15 +938,16 @@ function mostrarPreviewImportacao(analise) {
     box.appendChild(amostra);
   }
 
+  const totalMudancas = analise.novos.length + analise.atualizados.length;
   const botoes = document.createElement('div');
   botoes.className = 'import-preview-botoes';
   const btnConfirmar = document.createElement('button');
   btnConfirmar.type = 'button';
   btnConfirmar.className = 'btn-aplicar btn-aplicar--full';
-  btnConfirmar.textContent = analise.unicos.length
-    ? `Confirmar importação (${analise.unicos.length})`
-    : 'Nada novo para importar';
-  btnConfirmar.disabled = analise.unicos.length === 0;
+  btnConfirmar.textContent = totalMudancas
+    ? `Confirmar importação (${analise.novos.length} novo(s) + ${analise.atualizados.length} atualização(ões))`
+    : 'Nada novo ou atualizado para importar';
+  btnConfirmar.disabled = totalMudancas === 0;
   btnConfirmar.addEventListener('click', confirmarImportacao);
   const btnCancelar = document.createElement('button');
   btnCancelar.type = 'button';
@@ -782,40 +962,107 @@ function mostrarPreviewImportacao(analise) {
   box.appendChild(botoes);
 }
 
-function confirmarImportacao() {
-  if (!_analisePendente) return;
-  const analise = _analisePendente;
-  _limparPreviewImportacao();
+let _ultimoResumoImportacao = null;
 
-  if (analise.origem === 'jira') {
-    _importedJira.push(...analise.unicos);
-    invalidarMapaClasseJira();
-  } else {
-    _importedMulti.push(...analise.unicos);
+function atualizarBotaoDesfazerImportacao() {
+  const btn = document.getElementById('btnDesfazerImportacao');
+  if (!btn) return;
+  const lote = obterUltimoLoteImportacao();
+  btn.style.display = lote ? '' : 'none';
+  if (lote?.resumo) {
+    btn.textContent = `Desfazer última importação (${lote.resumo})`;
   }
-  salvarDadosImportados();
+}
 
-  const dup = analise.duplicados.length;
-  const ign = analise.ignoradas.length;
-  setImportStatus(
-    `✓ ${analise.unicos.length} registro(s) ${analise.origem === 'jira' ? 'Jira' : 'Multi'} importado(s)` +
-    (dup ? ` · ${dup} duplicado(s) ignorado(s)` : '') +
-    (ign ? ` · ${ign} linha(s) inválida(s) ignorada(s)` : '') +
-    (analise.mesDetectado ? ` · Mês: ${labelMes(analise.mesDetectado)}` : '') +
-    ' · Salvo no navegador',
-    'ok'
-  );
-
+function _atualizarAposMudancaDados() {
   popularSelectMeses('periodoMes');
   popularImportMeses();
   if (typeof popularSeletorComparacao === 'function') popularSeletorComparacao();
+  invalidarMapaClasseJira();
   aplicarFiltro();
+  atualizarBotaoDesfazerImportacao();
+}
+
+function confirmarImportacao() {
+  if (!_analisePendente) return false;
+  const analise = _analisePendente;
+  const totalMudancas = analise.novos.length + analise.atualizados.length;
+  if (!totalMudancas) return false;
+
+  const antes = _snapshotEstadoImportacao();
+  aplicarRegistrosImportados(analise.origem, [
+    ...analise.novos,
+    ...analise.atualizados.map(a => a.registro)
+  ]);
+  const resumo = `${analise.novos.length} novo(s), ${analise.atualizados.length} atualizado(s)`;
+  definirUltimoLoteImportacao({
+    origem: analise.origem,
+    quando: new Date().toISOString(),
+    resumo,
+    antes
+  });
+
+  if (!salvarDadosImportados()) {
+    _restaurarSnapshotImportacao(antes);
+    setImportStatus(
+      'Não foi possível salvar a importação no navegador. Nada foi alterado.', 'error');
+    _atualizarAposMudancaDados();
+    return false;
+  }
+
+  _limparPreviewImportacao();
+  _ultimoResumoImportacao = {
+    origem: analise.origem,
+    novos: analise.novos.length,
+    atualizados: analise.atualizados.length,
+    inalterados: analise.inalterados.length,
+    ignorados: analise.ignoradas.length + analise.repetidos.length
+  };
+  setImportStatus(
+    `✓ Importação ${analise.origem === 'jira' ? 'Jira' : 'Multi'} concluída: ` +
+    `${analise.novos.length} novo(s), ${analise.atualizados.length} atualizado(s), ` +
+    `${analise.inalterados.length} inalterado(s)` +
+    (_ultimoResumoImportacao.ignorados
+      ? ` · ${_ultimoResumoImportacao.ignorados} ignorado(s)` : '') +
+    (analise.mesDetectado ? ` · Mês: ${labelMes(analise.mesDetectado)}` : '') +
+    ' · Salvo no navegador. Você pode desfazer este lote.',
+    'ok'
+  );
+
+  _atualizarAposMudancaDados();
 
   importFileInput.value = '';
   _arquivoSelecionado = null;
   importFileLabel.textContent = 'Selecionar arquivo .xlsx';
   btnImportar.disabled = true;
+  return true;
 }
+
+function desfazerUltimaImportacao() {
+  const lote = obterUltimoLoteImportacao();
+  if (!lote?.antes) {
+    setImportStatus('Não há importação para desfazer.', 'warn');
+    atualizarBotaoDesfazerImportacao();
+    return false;
+  }
+  const estadoAtual = _snapshotEstadoImportacao();
+  _restaurarSnapshotImportacao(lote.antes);
+  definirUltimoLoteImportacao(null);
+  if (!salvarDadosImportados()) {
+    _restaurarSnapshotImportacao(estadoAtual);
+    setImportStatus('Não foi possível salvar o desfazer no navegador. Nada foi alterado.', 'error');
+    _atualizarAposMudancaDados();
+    return false;
+  }
+  _limparPreviewImportacao();
+  _ultimoResumoImportacao = null;
+  setImportStatus(`Última importação desfeita (${lote.resumo || 'lote anterior'}).`, 'ok');
+  _atualizarAposMudancaDados();
+  return true;
+}
+document.getElementById('btnDesfazerImportacao')
+  ?.addEventListener('click', desfazerUltimaImportacao);
+atualizarBotaoDesfazerImportacao();
 
 // Botão principal: analisa e mostra a prévia (não grava nada ainda)
 btnImportar.addEventListener('click', async () => {
@@ -858,8 +1105,8 @@ function _extrairClienteJiraFn(titulo) {
    ========================================================== */
 
 document.getElementById('btnLimparImportados').addEventListener('click', () => {
-  const totalJira  = _importedJira.length;
-  const totalMulti = _importedMulti.length;
+  const totalJira  = _importedJira.length + _overrideJira.length;
+  const totalMulti = _importedMulti.length + _overrideMulti.length;
 
   if (totalJira === 0 && totalMulti === 0) {
     setImportStatus('Não há dados importados para limpar.', 'warn');
@@ -867,22 +1114,27 @@ document.getElementById('btnLimparImportados').addEventListener('click', () => {
   }
 
   const confirma = window.confirm(
-    `Isso removerá ${totalJira} registro(s) Jira e ${totalMulti} registro(s) Multi importados.\n\n` +
-    `Os dados do arquivo data.js (histórico base) não serão afetados.\n\nDeseja continuar?`
+    `Isso removerá ${totalJira} registro(s)/atualização(ões) Jira e ` +
+    `${totalMulti} registro(s)/atualização(ões) Multi salvos neste navegador.\n\n` +
+    `Os dados do arquivo data.js (histórico base) não serão afetados; ` +
+    `atualizações feitas sobre ele voltarão ao valor original.\n\nDeseja continuar?`
   );
   if (!confirma) return;
 
+  const antes = _snapshotEstadoImportacao();
   _limparPreviewImportacao();
   _importedJira.length  = 0;
   _importedMulti.length = 0;
-  salvarDadosImportados();
-
-  // Atualiza selects de mês (podem sumir meses que vieram só de importações)
-  popularSelectMeses('periodoMes');
-  popularImportMeses();
-  if (typeof popularSeletorComparacao === 'function') popularSeletorComparacao();
-  invalidarMapaClasseJira();
-
-  aplicarFiltro();
-  setImportStatus('Dados importados removidos com sucesso.', 'ok');
+  _overrideJira.length  = 0;
+  _overrideMulti.length = 0;
+  definirUltimoLoteImportacao(null);
+  if (!salvarDadosImportados()) {
+    _restaurarSnapshotImportacao(antes);
+    setImportStatus('Não foi possível salvar a limpeza no navegador. Nada foi alterado.', 'error');
+    _atualizarAposMudancaDados();
+    return;
+  }
+  _ultimoResumoImportacao = null;
+  _atualizarAposMudancaDados();
+  setImportStatus('Dados importados e atualizações removidos com sucesso.', 'ok');
 });

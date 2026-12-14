@@ -14,6 +14,7 @@
     11. Link "visão da reunião" (filtros + layout na URL)
     12. Modo TV (tela cheia alternando blocos)
     13. Anotações por mês
+    14. Evolução do SLA (média mensal, todos os meses com dados)
    Layout salvo em localStorage; data.js intacto.
    ========================================================= */
 
@@ -82,7 +83,7 @@ function _decodificarLayout(s) {
    Preserva ordem/oculto/fixado e tamanhos P/M; só desfaz o tamanho
    'g' dos blocos novos (que os mantinha em faixa gigante) e marca
    a versão. Layout já v2 volta intacto. */
-const _BLOCOS_NOVOS = ['alertas', 'previsao', 'sla-classes', 'anotacao-mes', 'equipe'];
+const _BLOCOS_NOVOS = ['alertas', 'previsao', 'sla-classes', 'anotacao-mes', 'equipe', 'evolucao-sla', 'qualidade-dados'];
 function _migrarLayout(obj) {
   const layout = (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
   if (layout.__versao >= 2) return layout;
@@ -92,8 +93,36 @@ function _migrarLayout(obj) {
   layout.__versao = 2;
   return layout;
 }
+/* Evolução do SLA: agrupa registros {chave:'2026-08', rotulo, sla}
+   por mês, em ordem cronológica. media = média dos SLA válidos
+   (null se o mês não tem nenhum); n = quantos entraram na média;
+   total = chamados do mês. Meses sem chamado não aparecem. */
+function _agruparSlaPorMes(registros) {
+  const porMes = new Map();
+  (registros || []).forEach(r => {
+    if (!r || !r.chave) return;
+    if (!porMes.has(r.chave)) porMes.set(r.chave, { chave: r.chave, rotulo: r.rotulo || r.chave, soma: 0, n: 0, total: 0 });
+    const m = porMes.get(r.chave);
+    m.total++;
+    if (typeof r.sla === 'number' && isFinite(r.sla) && r.sla >= 0) { m.soma += r.sla; m.n++; }
+  });
+  return [...porMes.values()]
+    .sort((a, b) => a.chave < b.chave ? -1 : a.chave > b.chave ? 1 : 0)
+    .map(m => ({ chave: m.chave, rotulo: m.rotulo, media: m.n ? m.soma / m.n : null, n: m.n, total: m.total }));
+}
+/* Rótulo curto de duração para caber sobre cada ponto do gráfico:
+   21600 -> '15d', 2858 -> '1d 23h', 1396 -> '23h', 45 -> '45min'. */
+function _rotuloDuracaoCurta(min) {
+  if (min == null || !isFinite(min)) return '—';
+  const abs = Math.round(Math.abs(min));
+  const dias = Math.floor(abs / 1440);
+  const horas = Math.floor((abs % 1440) / 60);
+  if (dias > 0) return horas > 0 ? `${dias}d ${horas}h` : `${dias}d`;
+  if (horas > 0) return `${horas}h`;
+  return `${abs}min`;
+}
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { _pctVariacao, _semaforoClasse, _previsaoMes, _gerarAlertas, _codificarLayout, _decodificarLayout, _migrarLayout };
+  module.exports = { _pctVariacao, _semaforoClasse, _previsaoMes, _gerarAlertas, _codificarLayout, _decodificarLayout, _migrarLayout, _agruparSlaPorMes, _rotuloDuracaoCurta };
 }
 
 /* ---------- Daqui pra baixo: só navegador ---------- */
@@ -103,7 +132,18 @@ const LS_LAYOUT = 'painelSacLayoutV1';
 const LS_NOTAS  = 'painelSacNotasMesV1';
 const $ = id => document.getElementById(id);
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const lsSet = (k, v) => {
+  try { localStorage.setItem(k, v); return true; }
+  catch (e) {
+    console.warn('[localStorage] Falha ao salvar personalização:', e);
+    if (typeof mostrarAvisoPersistencia === 'function') {
+      mostrarAvisoPersistencia(
+        '⚠ Não foi possível salvar esta preferência no navegador ' +
+        '(armazenamento cheio ou indisponível). Ela vale só nesta sessão.');
+    }
+    return false;
+  }
+};
 const fmtPct = p => (p > 0 ? '+' : '') + p.toFixed(1).replace('.', ',') + '%';
 
 /* ===== Blocos personalizáveis =====
@@ -117,6 +157,8 @@ const BLOCOS = [
   { id: 'alertas',           grupo: 'main',  rotulo: 'Alertas automáticos',         sel: '#alertasPanel' },
   { id: 'previsao',          grupo: 'main',  rotulo: 'Previsão de fechamento',      sel: '#previsaoPanel' },
   { id: 'sla-classes',       grupo: 'main',  rotulo: 'SLA por classe A/B/C',        sel: '#slaClassesPanel' },
+  { id: 'evolucao-sla',      grupo: 'main',  rotulo: 'Evolução do SLA',             sel: '#evolucaoSlaPanel' },
+  { id: 'qualidade-dados',   grupo: 'main',  rotulo: 'Qualidade dos dados',         sel: '#qualidadeDadosPanel' },
   { id: 'anotacao-mes',      grupo: 'main',  rotulo: 'Anotação do mês',             sel: '#anotacaoPanel' },
   { id: 'equipe',            grupo: 'main',  rotulo: 'Comparação com o time',       sel: '#equipePanel' },
   { id: 'comparacao',        grupo: 'main',  rotulo: 'Comparação mensal',           sel: '#compResultPanel' },
@@ -133,11 +175,23 @@ const BLOCOS = [
 ];
 const blocoEl = b => b.canvas ? document.getElementById(b.canvas)?.closest('.panel')
                                : document.querySelector(b.sel);
+/* Ordem padrão é a posição dentro do grupo (não o índice global),
+   para bloco novo nascer no lugar certo em layout salvo antigo. */
+const ordemPadraoBloco = b => BLOCOS.filter(x => x.grupo === b.grupo).indexOf(b);
 
 let layout = {};
 try { layout = _migrarLayout(JSON.parse(lsGet(LS_LAYOUT, '{}'))); } catch (e) { layout = _migrarLayout({}); }
+/* Layout próprio salvo, preservado enquanto um link da reunião
+   estiver aplicado temporariamente (nunca sobrescrito sem escolha). */
+let layoutSalvoOriginal = JSON.parse(JSON.stringify(layout));
+let layoutTemporarioReuniao = false;
 const cfg = id => layout[id] || (layout[id] = {});
-const salvarLayout = () => lsSet(LS_LAYOUT, JSON.stringify(layout));
+const salvarLayout = () => {
+  if (layoutTemporarioReuniao) return false; // temporário: não persiste
+  const ok = lsSet(LS_LAYOUT, JSON.stringify(layout));
+  if (ok) layoutSalvoOriginal = JSON.parse(JSON.stringify(layout));
+  return ok;
+};
 
 /* ===== Seções novas (alertas, previsão, classes, anotação, equipe) ===== */
 function criarSecoes() {
@@ -162,6 +216,8 @@ function criarSecoes() {
   equipePanel.style.display = 'none';
   mk('anotacaoPanel', 'Anotação do mês').id = 'anotacaoCorpo';
   mk('slaClassesPanel', 'SLA por classe (meta)').id = 'slaClassesCorpo';
+  mk('qualidadeDadosPanel', 'Qualidade dos dados').id = 'qualidadeDadosCorpo';
+  mk('evolucaoSlaPanel', 'Evolução do SLA').id = 'evolucaoSlaCorpo';
   mk('previsaoPanel', 'Previsão de fechamento do mês').id = 'previsaoCorpo';
   mk('alertasPanel', 'Alertas automáticos').id = 'alertasCorpo';
 }
@@ -180,7 +236,7 @@ function aplicarLayout() {
     el.classList.remove('tam-p', 'tam-m', 'tam-g');
     if (c.tamanho) el.classList.add('tam-' + c.tamanho);
     el.classList.toggle('bloco-fixado', !!c.fixado);
-    (porGrupo[b.grupo] = porGrupo[b.grupo] || []).push({ b, el, i });
+    (porGrupo[b.grupo] = porGrupo[b.grupo] || []).push({ b, el, i: ordemPadraoBloco(b) });
   });
   Object.values(porGrupo).forEach(itens => {
     itens.sort((x, y) => {
@@ -247,10 +303,51 @@ function renderListaPersonalizar() {
     const fix = document.createElement('button');
     fix.type = 'button'; fix.className = 'pers-fix' + (c.fixado ? ' is-ativo' : '');
     fix.textContent = '📌'; fix.title = 'Fixar no topo';
+    fix.setAttribute('aria-label', (c.fixado ? 'Desafixar ' : 'Fixar ') + b.rotulo);
+    fix.setAttribute('aria-pressed', c.fixado ? 'true' : 'false');
     fix.addEventListener('click', () => {
       cfg(b.id).fixado = !cfg(b.id).fixado; salvarLayout(); aplicarLayout(); renderListaPersonalizar();
     });
-    li.append(nome, tam, fix, vis);
+    // Reordenar por teclado: sobe/desce dentro do mesmo grupo.
+    const irmaos = BLOCOS.filter(x => x.grupo === b.grupo)
+      .slice()
+      .sort((x, y) => {
+        const fx = cfg(x.id).fixado ? 0 : 1, fy = cfg(y.id).fixado ? 0 : 1;
+        if (fx !== fy) return fx - fy;
+        return (cfg(x.id).ordem ?? ordemPadraoBloco(x)) -
+               (cfg(y.id).ordem ?? ordemPadraoBloco(y));
+      });
+    const posicao = irmaos.findIndex(x => x.id === b.id);
+    const mover = direcao => {
+      const alvo = irmaos[posicao + direcao];
+      if (!alvo) return;
+      const ordemDe = bloco => cfg(bloco.id).ordem ?? ordemPadraoBloco(bloco);
+      const ordemAtual = ordemDe(b), ordemAlvo = ordemDe(alvo);
+      cfg(b.id).ordem = ordemAlvo;
+      cfg(alvo.id).ordem = ordemAtual;
+      salvarLayout(); aplicarLayout(); renderListaPersonalizar();
+      document.querySelector(
+        `.pers-mover[data-bloco="${b.id}"][data-direcao="${direcao}"]`)?.focus();
+    };
+    const btnSubir = document.createElement('button');
+    btnSubir.type = 'button';
+    btnSubir.className = 'pers-mover';
+    btnSubir.dataset.bloco = b.id;
+    btnSubir.dataset.direcao = '-1';
+    btnSubir.textContent = '↑';
+    btnSubir.disabled = posicao <= 0;
+    btnSubir.setAttribute('aria-label', 'Mover ' + b.rotulo + ' para cima');
+    btnSubir.addEventListener('click', () => mover(-1));
+    const btnDescer = document.createElement('button');
+    btnDescer.type = 'button';
+    btnDescer.className = 'pers-mover';
+    btnDescer.dataset.bloco = b.id;
+    btnDescer.dataset.direcao = '1';
+    btnDescer.textContent = '↓';
+    btnDescer.disabled = posicao < 0 || posicao >= irmaos.length - 1;
+    btnDescer.setAttribute('aria-label', 'Mover ' + b.rotulo + ' para baixo');
+    btnDescer.addEventListener('click', () => mover(1));
+    li.append(nome, btnSubir, btnDescer, tam, fix, vis);
     lista.appendChild(li);
   });
 }
@@ -314,9 +411,9 @@ function ativarArrasto(el, alca, bloco) {
 
 /* ===== Perfis prontos ===== */
 const PERFIS = {
-  chefia:       { ocultar: ['jira-tabela', 'multi-tabela', 'jira-sla-alertas', 'anotacao-mes'], fixar: ['kpi-jira-total', 'kpi-nota', 'alertas'] },
+  chefia:       { ocultar: ['jira-tabela', 'multi-tabela', 'jira-sla-alertas', 'anotacao-mes'], fixar: ['kpi-jira-total', 'kpi-nota', 'alertas', 'evolucao-sla'] },
   operacao:     { ocultar: ['previsao', 'ranking'], fixar: ['jira-sla-alertas', 'alertas'] },
-  apresentacao: { ocultar: ['jira-tabela', 'multi-tabela', 'anotacao-mes', 'sla-classes'], fixar: ['kpi-jira-total', 'kpi-concluidos', 'kpi-multi-total', 'kpi-nota'] },
+  apresentacao: { ocultar: ['jira-tabela', 'multi-tabela', 'anotacao-mes', 'sla-classes', 'qualidade-dados'], fixar: ['kpi-jira-total', 'kpi-concluidos', 'kpi-multi-total', 'kpi-nota', 'evolucao-sla'] },
 };
 function aplicarPerfil(nome) {
   if (nome === 'padrao') { layout = _migrarLayout({}); }
@@ -345,7 +442,55 @@ function contagemClientes(jira) {
   jira.forEach(t => { const n = t.cliente || '—'; m[n] = (m[n] || 0) + 1; });
   return m;
 }
+function renderQualidadeDados(jira, multi) {
+  const corpo = $('qualidadeDadosCorpo');
+  if (!corpo || typeof qualidadeDados !== 'function') return;
+  const q = qualidadeDados(jira, multi);
+  corpo.textContent = '';
+  const intro = document.createElement('p');
+  intro.className = 'qualidade-intro';
+  intro.textContent = 'Coberturas do período/origem selecionados. ' +
+    'Percentual baixo = KPI calculado sobre uma parte dos registros.';
+  corpo.appendChild(intro);
+  const grade = document.createElement('div');
+  grade.className = 'qualidade-grade';
+  const cartao = (rotulo, dado) => {
+    const div = document.createElement('div');
+    div.className = 'qualidade-item' +
+      (dado.cobertura !== null && dado.cobertura < 50 ? ' is-alerta' :
+       dado.cobertura !== null && dado.cobertura < 80 ? ' is-atencao' : '');
+    const nome = document.createElement('span');
+    nome.className = 'qualidade-rotulo';
+    nome.textContent = rotulo;
+    const valor = document.createElement('strong');
+    valor.textContent = dado.total
+      ? `${_fmtPctCurto(dado.cobertura)} (${dado.n}/${dado.total})`
+      : 'sem registros';
+    div.append(nome, valor);
+    grade.appendChild(div);
+  };
+  cartao('SLA Jira', q.sla);
+  cartao('Avaliação Multi', q.avaliacao);
+  cartao('Classe Jira', q.classe);
+  cartao('Cliente Jira', q.clienteJira);
+  cartao('Cliente Multi', q.clienteMulti);
+  cartao('Duração Multi', q.duracaoMulti);
+  cartao('Datas válidas', q.datasValidas);
+  corpo.appendChild(grade);
+
+  const avisos = [];
+  if (q.outliersSla) avisos.push(`${q.outliersSla} SLA(s) extremo(s) acima de 7 dias puxando a média`);
+  if (q.datasFuturas) avisos.push(`${q.datasFuturas} registro(s) com data futura`);
+  if (q.statusDesconhecidos) avisos.push(`${q.statusDesconhecidos} chamado(s) com status desconhecido`);
+  const rodape = document.createElement('p');
+  rodape.className = 'qualidade-avisos';
+  rodape.textContent = avisos.length
+    ? 'Atenção: ' + avisos.join(' · ') + '.'
+    : 'Nenhum outlier de SLA (>7 dias), data futura ou status desconhecido neste recorte.';
+  corpo.appendChild(rodape);
+}
 function renderInteligencia(jira, multi) {
+  renderQualidadeDados(jira, multi);
   const ms = mesSelecionado();
   const alertasCorpo = $('alertasCorpo'), prevCorpo = $('previsaoCorpo'),
         classesCorpo = $('slaClassesCorpo'), equipeCorpo = $('equipeCorpo');
@@ -431,7 +576,183 @@ function renderInteligencia(jira, multi) {
     }
   }
   atualizarVisibilidadeEquipe();
+  renderEvolucaoSla();
   renderAnotacao();
+}
+
+/* ===== Evolução do SLA (média mensal, histórico completo) =====
+   Não depende do período selecionado: mostra todos os meses com
+   chamados Jira, com a meta como linha de referência. Pontos
+   verdes = média dentro da meta; vermelhos = acima. */
+function renderEvolucaoSla() {
+  const corpo = $('evolucaoSlaCorpo'); if (!corpo) return;
+  const registros = getAllJira().map(t => {
+    const d = parseBrDate(t.criado);
+    if (!d) return null;
+    const chave = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return { chave, rotulo: labelMes(chave), sla: t.sla };
+  }).filter(Boolean);
+  const serie = _agruparSlaPorMes(registros);
+  const comMedia = serie.filter(m => m.media != null);
+  corpo.textContent = '';
+  if (!comMedia.length) {
+    corpo.textContent = 'Sem SLA registrado nos chamados Jira ainda.';
+    return;
+  }
+  const metaH = parseFloat($('slaMetaHoras')?.value) || 72;
+  const metaMin = metaH * 60;
+
+  const canvas = document.createElement('canvas');
+  canvas.className = 'evolucao-sla-canvas';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label',
+    'Gráfico de linha da média mensal de SLA: ' +
+    comMedia.map(m => `${m.rotulo} ${formatMinutesAsDuration(m.media)}`).join(', '));
+  corpo.appendChild(canvas);
+
+  const legenda = document.createElement('p');
+  legenda.className = 'evolucao-sla-legenda';
+  const ultimo = comMedia[comMedia.length - 1];
+  const referencia = comMedia.length > 3 ? comMedia[comMedia.length - 4] : null;
+  let texto = `Média mensal de SLA dos chamados Jira · linha tracejada = meta de ${metaH}h.`;
+  if (referencia && referencia.media > 0) {
+    const pct = _pctVariacao(ultimo.media, referencia.media);
+    texto += ` De ${referencia.rotulo} (${formatMinutesAsDuration(referencia.media)}) ` +
+      `para ${ultimo.rotulo} (${formatMinutesAsDuration(ultimo.media)}): ` +
+      `${pct <= 0 ? 'queda' : 'alta'} de ${Math.abs(pct).toFixed(0)}%.`;
+  }
+  const poucos = comMedia.filter(m => m.n < 3);
+  if (poucos.length) {
+    texto += ' Atenção: ' + poucos.map(m =>
+      `${m.rotulo} tem só ${m.n} chamado${m.n === 1 ? '' : 's'} com SLA`).join('; ') +
+      ' — média pouco representativa.';
+  }
+  legenda.textContent = texto;
+  corpo.appendChild(legenda);
+
+  const alternativa = document.createElement('details');
+  alternativa.className = 'grafico-alternativa';
+  const sumario = document.createElement('summary');
+  sumario.textContent = 'Ver dados em tabela';
+  alternativa.appendChild(sumario);
+  const tabelaAlt = document.createElement('table');
+  tabelaAlt.className = 'grafico-alternativa-tabela';
+  const thead = document.createElement('thead');
+  const trHead = document.createElement('tr');
+  ['Mês', 'Média de SLA', 'Com SLA', 'Chamados'].forEach(textoCabecalho => {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = textoCabecalho;
+    trHead.appendChild(th);
+  });
+  thead.appendChild(trHead);
+  const tbodyAlt = document.createElement('tbody');
+  serie.forEach(m => {
+    const tr = document.createElement('tr');
+    [m.rotulo,
+     m.media === null ? 'sem SLA' : formatMinutesAsDuration(m.media),
+     String(m.n), String(m.total)].forEach((valor, idx) => {
+      const celula = document.createElement(idx === 0 ? 'th' : 'td');
+      if (idx === 0) celula.scope = 'row';
+      celula.textContent = valor;
+      tr.appendChild(celula);
+    });
+    tbodyAlt.appendChild(tr);
+  });
+  tabelaAlt.append(thead, tbodyAlt);
+  alternativa.appendChild(tabelaAlt);
+  corpo.appendChild(alternativa);
+
+  // Desenho (canvas puro, como os outros gráficos do painel)
+  const painel = $('evolucaoSlaPanel');
+  const cssW = Math.max(260, corpo.clientWidth || (painel ? painel.clientWidth - 32 : 320));
+  const mobile = cssW < 420;
+  const cssH = mobile ? 190 : 210;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssH + 'px';
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const c = canvas.getContext('2d');
+  if (!c) return;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const vars = getComputedStyle(document.documentElement);
+  const corMute = vars.getPropertyValue('--mute').trim() || '#64708C';
+  const corInk = vars.getPropertyValue('--ink').trim() || '#1B2A4A';
+  const corGrade = vars.getPropertyValue('--line').trim() || 'rgba(18,56,119,.18)';
+  const corPainel = vars.getPropertyValue('--panel').trim() || '#fff';
+  const VERDE = '#0E8F82', VERMELHO = '#C23A5D';
+
+  const padL = 46, padR = 34, padTop = 26, padBottom = 30;
+  const chartW = cssW - padL - padR, chartH = cssH - padTop - padBottom;
+  const maxY = Math.max(...comMedia.map(m => m.media), metaMin) * 1.18;
+  const xPos = i => serie.length > 1 ? padL + (i / (serie.length - 1)) * chartW : padL + chartW / 2;
+  const yPos = v => padTop + chartH - (v / maxY) * chartH;
+
+  // Grade + eixo Y (durações curtas)
+  c.font = `10px ${FONT}`; c.textAlign = 'right'; c.textBaseline = 'middle';
+  for (let g = 0; g <= 4; g++) {
+    const v = (maxY / 4) * g, y = yPos(v);
+    c.strokeStyle = corGrade; c.lineWidth = 1; c.setLineDash([3, 5]);
+    c.beginPath(); c.moveTo(padL, y); c.lineTo(padL + chartW, y); c.stroke();
+    c.setLineDash([]);
+    c.fillStyle = corMute;
+    c.fillText(_rotuloDuracaoCurta(v), padL - 5, y);
+  }
+  // Linha da meta
+  if (metaMin < maxY) {
+    const y = yPos(metaMin);
+    c.strokeStyle = VERMELHO; c.lineWidth = 1.2; c.setLineDash([6, 4]);
+    c.beginPath(); c.moveTo(padL, y); c.lineTo(padL + chartW, y); c.stroke();
+    c.setLineDash([]);
+    c.fillStyle = VERMELHO; c.font = `600 9.5px ${FONT}`;
+    c.textAlign = 'left'; c.textBaseline = 'bottom';
+    c.fillText(`meta ${metaH}h`, padL + chartW + 3, y + 4);
+  }
+  // Área + linha (segmentos só entre meses consecutivos com média)
+  const pontos = serie.map((m, i) => m.media != null
+    ? { x: xPos(i), y: yPos(m.media), ...m } : null);
+  const validos = pontos.filter(Boolean);
+  c.beginPath();
+  validos.forEach((p, k) => k === 0 ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y));
+  c.lineTo(validos[validos.length - 1].x, padTop + chartH);
+  c.lineTo(validos[0].x, padTop + chartH);
+  c.closePath();
+  const grad = c.createLinearGradient(0, padTop, 0, padTop + chartH);
+  grad.addColorStop(0, 'rgba(14,143,130,.20)'); grad.addColorStop(1, 'rgba(14,143,130,.03)');
+  c.fillStyle = grad; c.fill();
+
+  c.beginPath(); c.strokeStyle = VERDE; c.lineWidth = 2.5;
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  validos.forEach((p, k) => k === 0 ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y));
+  c.stroke();
+
+  // Pontos + valor de cada mês (alternando altura se apertar)
+  const passoX = serie.length > 1 ? chartW / (serie.length - 1) : chartW;
+  validos.forEach((p, k) => {
+    const cor = p.media <= metaMin ? VERDE : VERMELHO;
+    c.beginPath(); c.arc(p.x, p.y, 8, 0, Math.PI * 2);
+    c.fillStyle = cor + '22'; c.fill();
+    c.beginPath(); c.arc(p.x, p.y, 4, 0, Math.PI * 2);
+    c.fillStyle = cor; c.strokeStyle = corPainel; c.lineWidth = 1.5;
+    c.fill(); c.stroke();
+    const desloc = passoX < 52 && k % 2 === 1 ? 24 : 12;
+    c.font = `700 ${mobile ? 8.5 : 9.5}px ${FONT}`;
+    c.textAlign = 'center'; c.textBaseline = 'bottom';
+    c.lineWidth = 3; c.strokeStyle = corPainel;
+    const rotulo = _rotuloDuracaoCurta(p.media);
+    c.strokeText(rotulo, p.x, p.y - desloc);
+    c.fillStyle = cor;
+    c.fillText(rotulo, p.x, p.y - desloc);
+  });
+  // Eixo X: mês/ano curto (ex.: Ago/26)
+  c.font = `${mobile ? 8.5 : 9.5}px ${FONT}`;
+  c.fillStyle = corInk; c.textAlign = 'center'; c.textBaseline = 'top';
+  serie.forEach((m, i) => {
+    const [ano, mes] = m.chave.split('-');
+    c.fillText(`${MESES_LABEL[+mes - 1]}/${ano.slice(2)}`, xPos(i), padTop + chartH + 7);
+  });
 }
 function renderAnotacao() {
   const corpo = $('anotacaoCorpo'); if (!corpo) return;
@@ -458,7 +779,12 @@ function snapshotKpis() {
   return { ...m, total: getAllJira().length + getAllMulti().length };
 }
 function avisarMudancaImportacao(antes, depois) {
-  const partes = [`+${depois.total - antes.total} registro(s) no total`];
+  const resumo = (typeof _ultimoResumoImportacao !== 'undefined')
+    ? _ultimoResumoImportacao : null;
+  const partes = resumo
+    ? [`${resumo.novos} novo(s)`, `${resumo.atualizados} atualizado(s)`,
+       `${resumo.inalterados} inalterado(s)`]
+    : [`+${depois.total - antes.total} registro(s) no total`];
   const dJ = depois.jiraTotal - antes.jiraTotal, dM = depois.multiTotal - antes.multiTotal;
   if (dJ) partes.push(`Jira ${antes.jiraTotal} → ${depois.jiraTotal}`);
   if (dM) partes.push(`Multi ${antes.multiTotal} → ${depois.multiTotal}`);
@@ -479,8 +805,9 @@ if (typeof confirmarImportacao === 'function') {
   const _confirmarOriginal = confirmarImportacao;
   confirmarImportacao = function () {
     const antes = snapshotKpis();
-    _confirmarOriginal();
-    avisarMudancaImportacao(antes, snapshotKpis());
+    const ok = _confirmarOriginal();
+    if (ok) avisarMudancaImportacao(antes, snapshotKpis());
+    return ok;
   };
 }
 
@@ -495,6 +822,54 @@ async function copiarLinkReuniao() {
   catch (e) { window.prompt('Copie o link da reunião:', link); }
   setTimeout(() => { if (btn) btn.textContent = '🔗 Copiar link da reunião'; }, 2500);
 }
+function _removerParamsReuniaoDaUrl() {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('layout');
+    url.searchParams.delete('reuniao');
+    history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
+  } catch (e) { /* file://: segue sem limpar a URL */ }
+}
+function _mostrarBannerLayoutTemporario() {
+  let banner = $('bannerLayoutTemporario');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'bannerLayoutTemporario';
+    banner.className = 'banner-layout-temporario';
+    banner.setAttribute('role', 'status');
+    const texto = document.createElement('span');
+    texto.textContent = 'Você está vendo o layout do link da reunião (temporário). ' +
+      'Seu layout salvo não foi alterado.';
+    const usar = document.createElement('button');
+    usar.type = 'button';
+    usar.className = 'btn-aplicar';
+    usar.textContent = 'Usar como meu layout';
+    usar.addEventListener('click', () => {
+      layoutTemporarioReuniao = false;
+      salvarLayout();
+      banner.hidden = true;
+      _removerParamsReuniaoDaUrl();
+      renderListaPersonalizar();
+    });
+    const voltar = document.createElement('button');
+    voltar.type = 'button';
+    voltar.className = 'btn-limpar-cross';
+    voltar.textContent = 'Voltar ao meu layout';
+    voltar.addEventListener('click', () => {
+      layout = _migrarLayout(JSON.parse(JSON.stringify(layoutSalvoOriginal)));
+      layoutTemporarioReuniao = false;
+      banner.hidden = true;
+      _removerParamsReuniaoDaUrl();
+      aplicarLayout();
+      renderListaPersonalizar();
+      redesenhar();
+    });
+    banner.append(texto, usar, voltar);
+    const main = $('mainContent');
+    if (main) main.prepend(banner); else document.body.prepend(banner);
+  }
+  banner.hidden = false;
+}
 function aplicarLayoutDaUrl() {
   try {
     const p = new URLSearchParams(location.search);
@@ -502,7 +877,9 @@ function aplicarLayoutDaUrl() {
     if (!cod) return false;
     const obj = _decodificarLayout(cod);
     if (!obj) return false;
-    layout = _migrarLayout(obj); salvarLayout();
+    layout = _migrarLayout(obj);
+    layoutTemporarioReuniao = true; // NÃO salva: layout próprio preservado
+    _mostrarBannerLayoutTemporario();
     return true;
   } catch (e) { return false; }
 }
@@ -533,7 +910,7 @@ function iniciarModoTv() {
     visiveis.forEach(el => el.classList.remove('tv-destaque'));
     const alvo = visiveis[tvIndice % visiveis.length]; tvIndice++;
     alvo.classList.add('tv-destaque');
-    alvo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    alvo.scrollIntoView({ behavior: comportamentoRolagem(), block: 'center' });
   };
   avancar();
   tvTimer = setInterval(avancar, 8000);
@@ -623,7 +1000,7 @@ function montarConfiguracoes() {
   // Personalizar painel (blocos, tamanhos, favoritos, perfis, editar
   // layout, link da reunião, Modo TV)
   moverSecao($('personalizarSecao'), 'Personalizar painel',
-    'Quais blocos aparecem, tamanho, favoritos, perfis prontos, arrastar para reordenar, link da reunião e Modo TV.');
+    'Quais blocos aparecem, tamanho, favoritos, perfis prontos, reordenar arrastando ou pelas setas ↑/↓, link da reunião e Modo TV.');
 
   // Acesso na barra lateral (limpa: só uso diário + Configurações)
   const acesso = document.createElement('div');
@@ -673,5 +1050,7 @@ renderDashboard = function (jira, multi) {
   aplicarLayout();
   renderInteligencia(jira, multi);
 };
+// Meta de SLA mudou nas Configurações: redesenha a linha da meta.
+$('slaMetaHoras')?.addEventListener('change', () => renderEvolucaoSla());
 redesenhar();
 })();

@@ -23,7 +23,18 @@ function _lsGet(chave, padrao) {
   } catch (e) { return padrao; }
 }
 function _lsSet(chave, valor) {
-  try { localStorage.setItem(chave, valor); } catch (e) { /* sem persistência */ }
+  try {
+    localStorage.setItem(chave, valor);
+    return true;
+  } catch (e) {
+    console.warn('[localStorage] Falha ao salvar configuração:', e);
+    if (typeof mostrarAvisoPersistencia === 'function') {
+      mostrarAvisoPersistencia(
+        '⚠ Não foi possível salvar esta configuração no navegador ' +
+        '(armazenamento cheio ou indisponível). Ela vale só nesta sessão.');
+    }
+    return false;
+  }
 }
 function _el(id) { return document.getElementById(id); }
 
@@ -130,6 +141,7 @@ function renderSlaMeta(jira) {
   const comSla = jira.filter(t => typeof t.sla === 'number' && t.sla >= 0);
   const semaforo = _el('slaSemaforo');
   const info = _el('slaMetaInfo');
+  const confianca = _el('slaConfianca');
   const lista = _el('slaAlertasLista');
   if (!semaforo || !info || !lista) return;
 
@@ -137,6 +149,11 @@ function renderSlaMeta(jira) {
     semaforo.className = 'sla-semaforo';
     semaforo.textContent = '';
     info.textContent = 'Sem SLA registrado no período.';
+    if (confianca) {
+      confianca.textContent = jira.length
+        ? `Cobertura do SLA: 0 de ${jira.length} chamados (0%) · sem base para mediana/p90.`
+        : 'Sem chamados Jira no período.';
+    }
     lista.innerHTML = '';
     const li = document.createElement('li');
     li.className = 'sla-alerta-vazio';
@@ -156,6 +173,14 @@ function renderSlaMeta(jira) {
   info.textContent =
     `Meta: ${formatMinutesAsDuration(_slaMetaMin)} · ${pctDentro}% dentro da meta ` +
     `(${dentro} de ${comSla.length} com SLA)`;
+  if (confianca) {
+    const stats = resumoNumerico(comSla.map(t => t.sla));
+    confianca.textContent =
+      `Mediana ${formatMinutesAsDuration(stats.mediana)} · p90 ${formatMinutesAsDuration(stats.p90)} · ` +
+      `cobertura ${comSla.length} de ${jira.length} chamados ` +
+      `(${_fmtPctCurto(coberturaPercentual(comSla.length, jira.length))})` +
+      (comSla.length < 10 ? ' · amostra pequena, leia com cautela' : '');
+  }
 
   const estourados = comSla.filter(t => t.sla > _slaMetaMin)
     .sort((a, b) => b.sla - a.sla);
@@ -165,7 +190,12 @@ function renderSlaMeta(jira) {
   lista.innerHTML = '';
   const addItem = (t, tipo) => {
     const li = document.createElement('li');
-    li.className = `sla-alerta-item is-${tipo}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `sla-alerta-item is-${tipo}`;
+    btn.setAttribute('aria-label',
+      `Localizar chamado ${t.ticket}, ${tipo === 'bad' ? 'acima da meta' : 'perto da meta'}, ` +
+      `SLA ${formatMinutesAsDuration(t.sla)}`);
     const badge = document.createElement('span');
     badge.className = 'sla-alerta-badge';
     badge.textContent = tipo === 'bad' ? 'Estourou' : 'Perto';
@@ -173,8 +203,9 @@ function renderSlaMeta(jira) {
     txt.className = 'sla-alerta-texto';
     txt.textContent = `${t.ticket} · ${t.cliente || '—'} · ${formatMinutesAsDuration(t.sla)}`;
     txt.title = t.titulo || '';
-    li.append(badge, txt);
-    li.addEventListener('click', () => irParaRegistro('jira', t.ticket));
+    btn.append(badge, txt);
+    btn.addEventListener('click', () => irParaRegistro('jira', t.ticket));
+    li.appendChild(btn);
     lista.appendChild(li);
   };
   estourados.slice(0, 8).forEach(t => addItem(t, 'bad'));
@@ -344,8 +375,21 @@ function renderRanking(jira, multi) {
     ];
     celulas.forEach((valor, idx) => {
       const td = document.createElement('td');
-      td.textContent = valor;
-      if (idx !== 1) td.className = 'mono';
+      if (idx === 1) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ranking-cliente-btn';
+        btn.textContent = valor;
+        btn.setAttribute('aria-label', `Abrir ficha de ${valor} e filtrar as tabelas por este cliente`);
+        btn.addEventListener('click', () => {
+          aplicarCrossFiltroCliente(e.nome);
+          abrirFichaCliente(e.nome);
+        });
+        td.appendChild(btn);
+      } else {
+        td.textContent = valor;
+        td.className = 'mono';
+      }
       tr.appendChild(td);
     });
     tbody.appendChild(tr);
@@ -375,7 +419,8 @@ function irParaRegistro(origem, id) {
   if (radioOrigem) radioOrigem.checked = true;
   origemFiltroValue = origem;
   atualizarModoFiltro();
-  aplicarFiltro(); // reseta filtros de tabela e renderiza
+  aplicarFiltro(); // reseta filtros de tabela/cross-filter e renderiza
+  prepararPaginaRegistro(origem, id); // salta para a página do registro
 
   const tabelaId = origem === 'jira' ? 'jiraTable' : 'multiTable';
   // animateTableUpdate troca o tbody após ~180ms; espera a linha existir.
@@ -384,7 +429,7 @@ function irParaRegistro(origem, id) {
     const linha = document.querySelector(
       `#${tabelaId} tbody tr[data-registro-id="${CSS.escape(String(id))}"]`);
     if (linha) {
-      linha.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      linha.scrollIntoView({ behavior: comportamentoRolagem(), block: 'center' });
       linha.classList.add('linha-destaque');
       setTimeout(() => linha.classList.remove('linha-destaque'), 3000);
     } else if (++tentativas < 12) {
@@ -422,26 +467,61 @@ function _buscarRegistros(termo) {
   return resultados;
 }
 
+/** Próximo índice ativo da busca (função pura, testável). */
+function _proximoIndiceBusca(atual, total, tecla) {
+  if (!total) return -1;
+  if (tecla === 'ArrowDown') return atual < 0 ? 0 : (atual + 1) % total;
+  if (tecla === 'ArrowUp') return atual < 0 ? total - 1 : (atual - 1 + total) % total;
+  if (tecla === 'Home') return 0;
+  if (tecla === 'End') return total - 1;
+  return atual;
+}
+
 (function setupBuscaGlobal() {
   const input = _el('buscaGlobal');
   const caixa = _el('buscaResultados');
   if (!input || !caixa) return;
   let resultados = [];
+  let ativo = -1;
 
-  const fechar = () => { caixa.style.display = 'none'; caixa.innerHTML = ''; };
+  const fechar = () => {
+    caixa.style.display = 'none';
+    caixa.innerHTML = '';
+    ativo = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.setAttribute('aria-activedescendant', '');
+  };
+  const escolher = r => {
+    if (!r) return;
+    fechar();
+    input.value = '';
+    irParaRegistro(r.origem, r.id);
+  };
+  const marcarAtivo = () => {
+    [...caixa.querySelectorAll('.busca-item')].forEach((btn, idx) => {
+      const selecionado = idx === ativo;
+      btn.classList.toggle('is-ativo', selecionado);
+      btn.setAttribute('aria-selected', selecionado ? 'true' : 'false');
+      if (selecionado) btn.scrollIntoView({ block: 'nearest' });
+    });
+    input.setAttribute('aria-activedescendant', ativo >= 0 ? `busca-opcao-${ativo}` : '');
+  };
   const mostrar = () => {
     caixa.innerHTML = '';
+    ativo = resultados.length ? 0 : -1;
     if (!resultados.length) {
       const div = document.createElement('div');
       div.className = 'busca-vazia';
       div.textContent = 'Nenhum registro encontrado.';
       caixa.appendChild(div);
     }
-    resultados.forEach(r => {
+    resultados.forEach((r, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'busca-item';
+      btn.id = `busca-opcao-${idx}`;
       btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', idx === ativo ? 'true' : 'false');
       const tag = document.createElement('span');
       tag.className = `busca-tag is-${r.origem}`;
       tag.textContent = r.origem === 'jira' ? 'JIRA' : 'MULTI';
@@ -453,10 +533,13 @@ function _buscarRegistros(termo) {
       det.textContent = r.detalhe;
       textos.append(tit, det);
       btn.append(tag, textos);
-      btn.addEventListener('click', () => { fechar(); input.value = ''; irParaRegistro(r.origem, r.id); });
+      btn.addEventListener('mouseenter', () => { ativo = idx; marcarAtivo(); });
+      btn.addEventListener('click', () => escolher(r));
       caixa.appendChild(btn);
     });
     caixa.style.display = 'block';
+    input.setAttribute('aria-expanded', 'true');
+    marcarAtivo();
   };
 
   input.addEventListener('input', () => {
@@ -465,20 +548,208 @@ function _buscarRegistros(termo) {
     resultados = _buscarRegistros(termo);
     mostrar();
   });
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && resultados.length) {
+  input.addEventListener('keydown', e => {
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) && resultados.length) {
       e.preventDefault();
-      const r = resultados[0];
-      fechar(); input.value = '';
-      irParaRegistro(r.origem, r.id);
+      if (caixa.style.display === 'none') mostrar();
+      ativo = _proximoIndiceBusca(ativo, resultados.length, e.key);
+      marcarAtivo();
+    } else if (e.key === 'Enter' && resultados.length) {
+      e.preventDefault();
+      escolher(resultados[ativo >= 0 ? ativo : 0]);
     } else if (e.key === 'Escape') {
       fechar();
     }
   });
-  document.addEventListener('click', (e) => {
+  document.addEventListener('click', e => {
     if (!caixa.contains(e.target) && e.target !== input) fechar();
   });
 })();
+
+/* ==========================================================
+   6b. FICHA DO CLIENTE (drawer acessível)
+   Volumes/SLA/nota do período selecionado; tendência mensal do
+   histórico completo. Tudo via textContent (sem HTML de dados).
+   ========================================================== */
+
+let _fichaUltimoFoco = null;
+
+function _registrosDoCliente(nome, jira, multi) {
+  const alvo = _normNome(nome);
+  return {
+    jira: (jira || []).filter(t => _normNome(t.cliente) === alvo),
+    multi: (multi || []).filter(m => _normNome(extrairClienteMulti(m.nome)) === alvo)
+  };
+}
+function _topContagens(lista, campo, limite) {
+  return sortEntriesDesc(countBy(lista, r => r[campo] || '—')).slice(0, limite || 5);
+}
+
+function abrirFichaCliente(nome) {
+  const drawer = _el('fichaCliente');
+  const overlay = _el('fichaClienteOverlay');
+  const corpo = _el('fichaClienteCorpo');
+  const titulo = _el('fichaClienteTitulo');
+  if (!drawer || !overlay || !corpo || !titulo) return;
+  _fichaUltimoFoco = document.activeElement;
+  titulo.textContent = nome || 'Cliente';
+  corpo.textContent = '';
+
+  const periodo = _registrosDoCliente(nome, _currentJira, _currentMulti);
+  const historico = _registrosDoCliente(nome, getAllJira(), getAllMulti());
+  const slaValores = periodo.jira
+    .filter(t => typeof t.sla === 'number' && t.sla >= 0).map(t => t.sla);
+  const slaStats = resumoNumerico(slaValores);
+  const notas = periodo.multi
+    .filter(m => typeof m.avaliacao === 'number' && isFinite(m.avaliacao))
+    .map(m => m.avaliacao);
+  const notaMedia = notas.length ? notas.reduce((a, b) => a + b, 0) / notas.length : null;
+
+  const secao = (tituloSecao) => {
+    const sec = document.createElement('section');
+    sec.className = 'ficha-secao';
+    const h = document.createElement('h3');
+    h.textContent = tituloSecao;
+    sec.appendChild(h);
+    corpo.appendChild(sec);
+    return sec;
+  };
+  const linha = (pai, rotulo, valor) => {
+    const p = document.createElement('p');
+    p.className = 'ficha-linha';
+    const span = document.createElement('span');
+    span.textContent = rotulo;
+    const strong = document.createElement('strong');
+    strong.textContent = valor;
+    p.append(span, strong);
+    pai.appendChild(p);
+  };
+
+  const resumo = secao('Resumo do período selecionado');
+  linha(resumo, 'Chamados Jira', String(periodo.jira.length));
+  linha(resumo, 'Atendimentos Multi', String(periodo.multi.length));
+  linha(resumo, 'SLA mediano', slaStats.mediana === null
+    ? 'sem SLA no período' : formatMinutesAsDuration(slaStats.mediana));
+  linha(resumo, 'Cobertura do SLA',
+    `${slaValores.length} de ${periodo.jira.length} (${_fmtPctCurto(coberturaPercentual(slaValores.length, periodo.jira.length))})`);
+  linha(resumo, 'Nota média', notaMedia === null
+    ? 'sem avaliações no período' : notaMedia.toFixed(1).replace('.', ','));
+  linha(resumo, 'Cobertura da nota',
+    `${notas.length} de ${periodo.multi.length} (${_fmtPctCurto(coberturaPercentual(notas.length, periodo.multi.length))})`);
+
+  const tendencia = secao('Tendência mensal (histórico completo)');
+  const porMes = new Map();
+  const somarMes = (dataStr, origem) => {
+    const d = parseBrDate(dataStr);
+    if (!d) return;
+    const chave = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (!porMes.has(chave)) porMes.set(chave, { jira: 0, multi: 0 });
+    porMes.get(chave)[origem]++;
+  };
+  historico.jira.forEach(t => somarMes(t.criado, 'jira'));
+  historico.multi.forEach(m => somarMes(m.data, 'multi'));
+  const meses = [...porMes.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-6);
+  if (!meses.length) {
+    const p = document.createElement('p');
+    p.textContent = 'Sem registros com data válida no histórico.';
+    tendencia.appendChild(p);
+  } else {
+    meses.forEach(([chave, valores]) => {
+      linha(tendencia, labelMes(chave), `Jira ${valores.jira} · Multi ${valores.multi}`);
+    });
+  }
+
+  const motivos = secao('Principais motivos e status (período)');
+  const topMotivos = _topContagens(periodo.multi, 'motivo', 5);
+  const topStatus = _topContagens(periodo.jira, 'status', 5);
+  if (!topMotivos.length && !topStatus.length) {
+    const p = document.createElement('p');
+    p.textContent = 'Sem registros no período selecionado.';
+    motivos.appendChild(p);
+  }
+  topMotivos.forEach(([rotulo, total]) => linha(motivos, `Motivo · ${rotulo}`, String(total)));
+  topStatus.forEach(([rotulo, total]) => linha(motivos, `Status · ${rotulo}`, String(total)));
+
+  const recentes = secao('Registros recentes (período)');
+  const listaRecentes = [
+    ...periodo.jira.map(t => ({
+      data: parseBrDate(t.criado), id: t.ticket, origem: 'Jira',
+      detalhe: `${t.status || '—'} · ${t.criado || 'sem data'}` +
+        (typeof t.sla === 'number' ? ` · SLA ${formatMinutesAsDuration(t.sla)}` : '')
+    })),
+    ...periodo.multi.map(m => ({
+      data: parseBrDate(m.data), id: m.protocolo, origem: 'Multi',
+      detalhe: `${m.motivo || '—'} · ${m.data || 'sem data'}` +
+        (typeof m.avaliacao === 'number' ? ` · nota ${m.avaliacao.toFixed(1).replace('.', ',')}` : '')
+    }))
+  ].sort((a, b) => (b.data || 0) - (a.data || 0)).slice(0, 8);
+  if (!listaRecentes.length) {
+    const p = document.createElement('p');
+    p.textContent = 'Nenhum registro recente no período.';
+    recentes.appendChild(p);
+  } else {
+    const ul = document.createElement('ul');
+    ul.className = 'ficha-recentes';
+    listaRecentes.forEach(r => {
+      const li = document.createElement('li');
+      const strong = document.createElement('strong');
+      strong.textContent = `${r.origem} ${r.id}`;
+      const span = document.createElement('span');
+      span.textContent = r.detalhe;
+      li.append(strong, span);
+      ul.appendChild(li);
+    });
+    recentes.appendChild(ul);
+  }
+
+  const nota = document.createElement('p');
+  nota.className = 'ficha-nota';
+  nota.textContent = 'As tabelas já foram filtradas por este cliente (chip de filtro cruzado). ' +
+    'KPIs e gráficos continuam mostrando o período inteiro.';
+  corpo.appendChild(nota);
+
+  overlay.hidden = false;
+  drawer.hidden = false;
+  document.body.classList.add('ficha-aberta');
+  _el('btnFecharFichaCliente')?.focus();
+}
+
+function fecharFichaCliente() {
+  const drawer = _el('fichaCliente');
+  const overlay = _el('fichaClienteOverlay');
+  if (!drawer || drawer.hidden) return;
+  drawer.hidden = true;
+  if (overlay) overlay.hidden = true;
+  document.body.classList.remove('ficha-aberta');
+  if (_fichaUltimoFoco && typeof _fichaUltimoFoco.focus === 'function') {
+    _fichaUltimoFoco.focus();
+  }
+  _fichaUltimoFoco = null;
+}
+_el('btnFecharFichaCliente')?.addEventListener('click', fecharFichaCliente);
+_el('fichaClienteOverlay')?.addEventListener('click', fecharFichaCliente);
+document.addEventListener('keydown', e => {
+  const drawer = _el('fichaCliente');
+  if (!drawer || drawer.hidden) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    fecharFichaCliente();
+  } else if (e.key === 'Tab') {
+    const focaveis = [...drawer.querySelectorAll(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter(el => !el.disabled && el.getClientRects().length > 0);
+    if (!focaveis.length) return;
+    const primeiro = focaveis[0];
+    const ultimo = focaveis[focaveis.length - 1];
+    if (e.shiftKey && document.activeElement === primeiro) {
+      e.preventDefault();
+      ultimo.focus();
+    } else if (!e.shiftKey && document.activeElement === ultimo) {
+      e.preventDefault();
+      primeiro.focus();
+    }
+  }
+});
 
 /* ==========================================================
    7. FILTROS NA URL + FILTROS SALVOS
