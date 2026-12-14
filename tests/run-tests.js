@@ -35,22 +35,38 @@ function extrairFuncao(codigo, nome) {
 
 const scriptJs = fs.readFileSync(path.join(RAIZ, 'script.js'), 'utf8');
 const importJs = fs.readFileSync(path.join(RAIZ, 'excel-import.js'), 'utf8');
+const melhoriasJs = fs.readFileSync(path.join(RAIZ, 'melhorias.js'), 'utf8');
 
-const nomesScript = ['escapeHtml', 'parseBrDate', 'formatMinutesAsDuration', 'calcTempoAtendimentoMin'];
+const nomesScript = ['escapeHtml', 'parseBrDate', 'formatMinutesAsDuration', 'calcTempoAtendimentoMin',
+  'resolverRotulosGrafico', 'calcMetricasJira', 'calcMetricasMulti',
+  '_valoresNumericosValidos', 'percentilValores', 'medianaValores', 'resumoNumerico',
+  'coberturaPercentual', 'topNComOutros', 'paginarLista', '_valorOrdenacaoTabela',
+  'compararValoresTabela', 'ordenarRegistrosTabela', 'qualidadeDados',
+  '_clonarEstadoImportacao'];
 const nomesImport = [
   'decodeUtf8Uint8', 'decompressDeflateAsync', 'parseXlsxAsync', 'extractZipEntriesRaw',
   'parseSharedStrings', 'parseSheetXml', 'colRefToIndex', 'decodeXmlEntities',
   'detectarFormatoJira', 'detectarFormatoMulti', 'mapearColunas', 'normalizeDataExcel',
   'detectarMesPredom', 'parseDurationToMinutes', 'normalizarRegistroJira',
-  'normalizarRegistroMulti', 'deduplicarJira', 'deduplicarMulti', '_extrairClienteJiraFn'
+  'normalizarRegistroMulti', 'deduplicarJira', 'deduplicarMulti', '_extrairClienteJiraFn',
+  '_chaveRegistroImportacao', '_camposPresentesImportacao', '_valorVazioImportacao',
+  '_semMetadadosImportacao', '_mesclarRegistroImportacao', '_formatarValorDiff',
+  '_diffRegistroImportacao', '_classificarImportacao'
 ];
+const nomesMelhorias = ['_proximoIndiceBusca'];
 
 // Avalia só as funções puras (sem DOM/localStorage)
+const camposUpsert = importJs.slice(
+  importJs.indexOf('const _CAMPOS_UPSERT'),
+  importJs.indexOf('\n};', importJs.indexOf('const _CAMPOS_UPSERT')) + 3);
 const codigoFuncoes = [
+  camposUpsert,
   ...nomesScript.map(n => extrairFuncao(scriptJs, n)),
-  ...nomesImport.map(n => extrairFuncao(importJs, n))
+  ...nomesImport.map(n => extrairFuncao(importJs, n)),
+  ...nomesMelhorias.map(n => extrairFuncao(melhoriasJs, n))
 ].join('\n');
-const F = new Function(`${codigoFuncoes}\nreturn { ${[...nomesScript, ...nomesImport].join(', ')} };`)();
+const F = new Function(
+  `${codigoFuncoes}\nreturn { ${[...nomesScript, ...nomesImport, ...nomesMelhorias].join(', ')} };`)();
 
 /* ---------- Mini framework ---------- */
 let passaram = 0, falharam = 0;
@@ -171,6 +187,9 @@ function xlsxDeTeste(metodo) {
     igual(F.formatMinutesAsDuration(3075), '2d 3h 15min');
     igual(F.formatMinutesAsDuration(45), '0h 45min');
     igual(F.formatMinutesAsDuration(null), '—');
+    igual(F.formatMinutesAsDuration(1679.6), '1d 4h 0min'); // regressão: nunca "60min"
+    igual(F.formatMinutesAsDuration(59.6), '1h 0min');
+    igual(F.formatMinutesAsDuration(1439.6), '1d 0h 0min');
   });
   await teste('calcTempoAtendimentoMin', () => {
     igual(F.calcTempoAtendimentoMin('01/08/2026 10:00', '01/08/2026 11:30'), 90);
@@ -312,6 +331,185 @@ function xlsxDeTeste(metodo) {
     igual(P._migrarLayout(m), m); // idempotente
     igual(P._migrarLayout(null), { __versao: 2 });
     igual(P._migrarLayout('lixo'), { __versao: 2 });
+  });
+
+  console.log('Evolução do SLA, rótulos e variação da nota');
+  await teste('agrupar SLA por mês (ordem, média, sem SLA)', () => {
+    const serie = P._agruparSlaPorMes([
+      { chave: '2026-11', rotulo: 'Nov 2026', sla: 1200 },
+      { chave: '2026-08', rotulo: 'Ago 2026', sla: 2800 },
+      { chave: '2026-08', rotulo: 'Ago 2026', sla: 2900 },
+      { chave: '2026-08', rotulo: 'Ago 2026', sla: null },
+      { chave: '2026-10', rotulo: 'Out 2026', sla: null },
+      { chave: '2026-11', rotulo: 'Nov 2026', sla: 1600 },
+      null, { sla: 10 }
+    ]);
+    igual(serie.map(m => m.chave), ['2026-08', '2026-10', '2026-11']);
+    igual([serie[0].media, serie[0].n, serie[0].total], [2850, 2, 3]);
+    igual([serie[1].media, serie[1].n], [null, 0]);
+    igual(serie[2].media, 1400);
+    igual(P._rotuloDuracaoCurta(21600), '15d');
+    igual(P._rotuloDuracaoCurta(2858), '1d 23h');
+    igual(P._rotuloDuracaoCurta(1396), '23h');
+    igual(P._rotuloDuracaoCurta(45), '45min');
+    igual(P._rotuloDuracaoCurta(null), '—');
+  });
+  await teste('rótulos do gráfico de comparação não se sobrepõem', () => {
+    // Três séries coincidentes no mesmo x (caso out×nov relatado)
+    const rotulos = [
+      { x: 100, y: 50, largura: 30 }, { x: 100, y: 52, largura: 34 },
+      { x: 100, y: 54, largura: 28 }, { x: 300, y: 50, largura: 30 },
+      { x: 300, y: 51, largura: 30 }
+    ];
+    F.resolverRotulosGrafico(rotulos, 12, 200, 12);
+    for (let i = 0; i < rotulos.length; i++) {
+      ok(rotulos[i].y >= 12 && rotulos[i].y <= 200, 'rótulo fora da área');
+      for (let j = i + 1; j < rotulos.length; j++) {
+        const cruzamX = Math.abs(rotulos[i].x - rotulos[j].x) <
+          (rotulos[i].largura + rotulos[j].largura) / 2 + 2;
+        if (cruzamX) ok(Math.abs(rotulos[i].y - rotulos[j].y) >= 12,
+          `rótulos ${i} e ${j} sobrepostos`);
+      }
+    }
+    // Rótulos longe um do outro não são mexidos
+    const livres = [{ x: 0, y: 40, largura: 20 }, { x: 200, y: 42, largura: 20 }];
+    F.resolverRotulosGrafico(livres, 12, 200, 12);
+    igual(livres.map(r => r.y), [40, 42]);
+  });
+  await teste('nota média sem arredondar: card e KPI mostram o mesmo %', () => {
+    // Out/2026: 14 notas somando 132; Nov/2026: 28 notas somando 265
+    const out = Array.from({ length: 14 }, () => ({ avaliacao: 132 / 14 }));
+    const nov = Array.from({ length: 28 }, () => ({ avaliacao: 265 / 28 }));
+    const mOut = F.calcMetricasMulti(out).notaMedia;
+    const mNov = F.calcMetricasMulti(nov).notaMedia;
+    igual(mOut, 132 / 14); // sem toFixed(2): era a causa do 0,3% vs 0,4%
+    const pct = ((mNov - mOut) / mOut) * 100;
+    igual(pct.toFixed(1).replace('.', ','), '0,4');
+    igual(F.calcMetricasJira([{ status: 'Concluido', sla: 100 }, { status: 'X', sla: 201 }]).slaMedio, 150.5);
+  });
+
+  console.log('5 melhorias: upsert, confiança, tabelas e busca');
+  await teste('upsert classifica novo/atualizado/inalterado com diff', () => {
+    const existentes = [
+      { ticket: 'SAC-1', titulo: 'Lab A - x', tipo: 'Incidente', cliente: 'Lab A',
+        status: 'Em Análise', criado: '01/08/2026 10:00', limite: '', tempo: '—',
+        classe: 'B', sla: null },
+      { ticket: 'SAC-2', titulo: 'Lab B - y', tipo: 'Incidente', cliente: 'Lab B',
+        status: 'Concluido', criado: '02/08/2026 10:00', limite: '', tempo: '—',
+        classe: 'A', sla: 600 }
+    ];
+    const campos = ['ticket', 'titulo', 'tipo', 'cliente', 'status', 'criado', 'classe', 'sla'];
+    const resultado = F._classificarImportacao('jira', existentes, [
+      { ...existentes[0], status: 'Concluido', sla: 1440, _camposPresentes: campos },
+      { ...existentes[1], _camposPresentes: campos },
+      { ticket: 'SAC-3', titulo: 'Lab C - z', tipo: 'Incidente', cliente: 'Lab C',
+        status: 'Em Análise', criado: '03/08/2026 10:00', limite: '', tempo: '—',
+        classe: 'C', sla: null, _camposPresentes: campos }
+    ]);
+    igual([resultado.novos.length, resultado.atualizados.length, resultado.inalterados.length],
+      [1, 1, 1]);
+    igual(resultado.atualizados[0].diff.map(d => d.campo), ['status', 'sla']);
+    igual(resultado.atualizados[0].diff[1], {
+      campo: 'sla', rotulo: 'SLA', antes: '—', depois: '1d 0h 0min'
+    });
+    ok(!('_camposPresentes' in resultado.novos[0]), 'metadado não deve persistir');
+  });
+  await teste('upsert não apaga campo vazio nem default de coluna ausente', () => {
+    const anterior = {
+      protocolo: '10', motivo: 'Motivo original', nome: 'Lab A - Ana',
+      data: '01/08/2026 10:00', dataFinalizacao: '01/08/2026 11:00', avaliacao: 9
+    };
+    const mesclado = F._mesclarRegistroImportacao('multi', anterior, {
+      protocolo: '10', motivo: 'Resolução de dúvida', nome: '',
+      data: '01/08/2026 10:00', dataFinalizacao: '', avaliacao: null
+    }, ['protocolo', 'data']);
+    igual(mesclado, anterior);
+    igual(F._camposPresentesImportacao('jira', { ticket: 0, titulo: 1, status: 2 }),
+      ['ticket', 'titulo', 'status', 'cliente']);
+  });
+  await teste('repetido no arquivo: última ocorrência vence e anterior é ignorada', () => {
+    const resultado = F._classificarImportacao('multi', [], [
+      { protocolo: '20', motivo: 'Primeiro', nome: 'Lab A', data: '01/08/2026 10:00',
+        dataFinalizacao: '', avaliacao: null,
+        _camposPresentes: ['protocolo', 'motivo', 'nome', 'data'] },
+      { protocolo: '20', motivo: 'Último', nome: '', data: '01/08/2026 10:00',
+        dataFinalizacao: '01/08/2026 12:00', avaliacao: 8,
+        _camposPresentes: ['protocolo', 'motivo', 'data', 'dataFinalizacao', 'avaliacao'] }
+    ]);
+    igual(resultado.novos.length, 1);
+    igual(resultado.repetidos.length, 1);
+    igual([resultado.novos[0].motivo, resultado.novos[0].nome, resultado.novos[0].avaliacao],
+      ['Último', 'Lab A', 8]);
+  });
+  await teste('snapshot de importação é clone profundo (base do desfazer)', () => {
+    const estado = {
+      importedJira: [{ ticket: 'SAC-1' }], importedMulti: [],
+      overrideJira: [{ ticket: 'SAC-2', status: 'Concluido' }],
+      overrideMulti: [], ultimoLote: { resumo: '1 novo' }
+    };
+    const clone = F._clonarEstadoImportacao(estado);
+    clone.importedJira[0].ticket = 'MUDOU';
+    clone.overrideJira[0].status = 'Cancelado';
+    igual([estado.importedJira[0].ticket, estado.overrideJira[0].status],
+      ['SAC-1', 'Concluido']);
+    igual(F._clonarEstadoImportacao(null).importedJira, []);
+  });
+  await teste('mediana, p90, resumo e cobertura', () => {
+    igual(F.medianaValores([10, 20, 30, 40]), 25);
+    igual(F.percentilValores([0, 100], 0.9), 90);
+    const resumo = F.resumoNumerico([60, null, 120, 'x', 180]);
+    igual([resumo.n, resumo.media, resumo.mediana], [3, 120, 120]);
+    igual(F.resumoNumerico([]).mediana, null);
+    igual(F.coberturaPercentual(1, 4), 25);
+    igual(F.coberturaPercentual(0, 0), null);
+  });
+  await teste('qualidade dos dados agrega coberturas e alertas', () => {
+    const q = F.qualidadeDados([
+      { cliente: 'Lab A', classe: 'A', status: 'Concluido', criado: '01/08/2026 10:00', sla: 60 },
+      { cliente: '', classe: 'Z', status: 'Estranho', criado: '01/01/2027 10:00', sla: 20000 }
+    ], [
+      { nome: 'Lab A - Ana', data: '01/08/2026 10:00', dataFinalizacao: '01/08/2026 11:00', avaliacao: 10 },
+      { nome: '', data: 'lixo', dataFinalizacao: '', avaliacao: null }
+    ], new Date(2026, 11, 14));
+    igual([q.sla.n, q.avaliacao.n, q.classe.n], [2, 1, 1]);
+    igual([q.outliersSla, q.datasFuturas, q.statusDesconhecidos], [1, 1, 1]);
+    igual(q.datasValidas, { n: 3, total: 4, cobertura: 75 });
+  });
+  await teste('paginação limita página e informa intervalo', () => {
+    const lista = Array.from({ length: 60 }, (_, i) => i + 1);
+    const pagina = F.paginarLista(lista, 99, 25);
+    igual([pagina.pagina, pagina.totalPaginas, pagina.inicio, pagina.fim], [3, 3, 51, 60]);
+    igual(pagina.itens.length, 10);
+    igual(F.paginarLista([], 5, 25), {
+      itens: [], pagina: 1, porPagina: 25, totalPaginas: 1, total: 0, inicio: 0, fim: 0
+    });
+  });
+  await teste('ordenação de tabela: datas, números e vazios por último', () => {
+    const lista = [
+      { id: 1, criado: '02/08/2026 10:00', avaliacao: null },
+      { id: 2, criado: '01/08/2026 10:00', avaliacao: 8 },
+      { id: 3, criado: '03/08/2026 10:00', avaliacao: 10 }
+    ];
+    igual(F.ordenarRegistrosTabela(lista, 'criado', 'asc').map(r => r.id), [2, 1, 3]);
+    igual(F.ordenarRegistrosTabela(lista, 'avaliacao', 'desc').map(r => r.id), [3, 2, 1]);
+    igual(F.ordenarRegistrosTabela(lista, 'avaliacao', 'asc').map(r => r.id), [2, 3, 1]);
+  });
+  await teste('Top 10 + Outros agrega o restante', () => {
+    const items = Array.from({ length: 13 }, (_, i) => ({
+      label: `Item ${i + 1}`, value: 13 - i
+    }));
+    const top = F.topNComOutros(items, 10);
+    igual(top.length, 11);
+    igual(top[10], { label: 'Outros', value: 6, categorias: 3, ehOutros: true });
+    igual(F.topNComOutros(items.slice(0, 3), 10).length, 3);
+  });
+  await teste('busca global navega com setas/Home/End circular', () => {
+    igual(F._proximoIndiceBusca(-1, 3, 'ArrowDown'), 0);
+    igual(F._proximoIndiceBusca(2, 3, 'ArrowDown'), 0);
+    igual(F._proximoIndiceBusca(0, 3, 'ArrowUp'), 2);
+    igual(F._proximoIndiceBusca(1, 3, 'Home'), 0);
+    igual(F._proximoIndiceBusca(1, 3, 'End'), 2);
+    igual(F._proximoIndiceBusca(0, 0, 'ArrowDown'), -1);
   });
 
   console.log(`\n${passaram} passaram, ${falharam} falharam`);
