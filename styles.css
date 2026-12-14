@@ -1884,3 +1884,45 @@ body.apresentacao .sla-value{ font-size: 34px; }
   tr{ break-inside: avoid; }
   .footer{ margin-top: 18px; }
 }
+
+/* ===== Personalização (personalizacao.js) ===== */
+.layout-flex{display:flex;flex-direction:column}
+.kpi-row.layout-flex{flex-direction:row;flex-wrap:wrap}
+.kpi-row.layout-flex .kpi-card{flex:1 1 160px}
+.bloco-oculto{display:none!important}
+.bloco-sem-dados{display:none!important}
+body.modo-edicao .bloco-sem-dados{display:block!important;opacity:.55}
+.bloco-fixado{outline:2px solid var(--accent,#c0392b);outline-offset:2px}
+.tam-p{flex:0 1 46%!important;max-width:46%}
+.tam-m{flex:1 1 64%!important}
+.tam-g{flex:1 1 100%!important;max-width:100%}
+.kpi-card.tam-p{flex:0 1 22%!important;max-width:none}
+.kpi-card.tam-g{flex:2 1 40%!important}
+@media(max-width:768px){.tam-p,.tam-m{flex:1 1 100%!important;max-width:100%}.kpi-card.tam-p{flex:1 1 44%!important}}
+.bloco-alca{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;background:var(--accent,#c0392b);color:#fff;font-size:12px;font-weight:600;padding:6px 10px;border-radius:8px;margin-bottom:8px}
+.bloco-alca:active{cursor:grabbing}
+.arrastando{opacity:.65;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+body.modo-edicao [data-bloco]{outline:1px dashed var(--accent,#c0392b);outline-offset:3px}
+.pers-botoes{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.pers-perfis{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.pers-lista{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:320px;overflow:auto}
+.pers-item{display:flex;align-items:center;gap:6px;font-size:12px}
+.pers-nome{flex:1}
+.pers-tam{width:58px}
+.pers-fix{background:none;border:1px solid transparent;border-radius:6px;cursor:pointer;opacity:.35;padding:2px 4px}
+.pers-fix.is-ativo{opacity:1;border-color:var(--accent,#c0392b)}
+.pers-nota{font-size:11px;opacity:.75}
+.bloco-novo{margin:14px 0}
+.alerta-auto{margin:4px 0;font-size:14px}
+.alerta-auto.is-ruim{color:#c0392b;font-weight:600}
+.alerta-auto.is-bom{color:#1e8449;font-weight:600}
+.sla-classe-linha{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:14px}
+.sla-semaforo.is-verde{background:#27ae60}.sla-semaforo.is-amarelo{background:#f39c12}
+.sla-semaforo.is-vermelho{background:#c0392b}.sla-semaforo.is-sem-dados{background:#95a5a6}
+.anotacao-texto{width:100%;box-sizing:border-box;font:inherit;padding:8px;border-radius:8px}
+.aviso-importacao{background:var(--accent,#c0392b);color:#fff;padding:10px 14px;border-radius:10px;margin:12px 0;font-size:14px}
+body.modo-tv .sidebar,body.modo-tv .topbar{display:none!important}
+.tv-barra{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:9999;display:none;gap:8px}
+.tv-barra button{font:inherit;padding:10px 16px;border-radius:999px;border:none;cursor:pointer;background:#111;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.tv-destaque{outline:3px solid var(--accent,#c0392b);outline-offset:4px}
+@media print{.bloco-alca,.tv-barra,#personalizarSecao{display:none!important}}

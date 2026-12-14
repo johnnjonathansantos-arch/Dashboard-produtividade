@@ -97,6 +97,26 @@ Duas formas:
 - **Modo apresentação** (botão ⛶ no topo): tela cheia só com KPIs, SLA e
   gráficos — para reunião. `Esc` ou o botão flutuante sai.
 - **Tema claro/escuro** (botão 🌙/☀️ no topo): a escolha fica salva.
+- **Personalizar painel** (barra lateral): botão *Editar layout* liga o modo
+  de arrastar blocos pela alça (mouse e toque); a lista abaixo mostra/oculta
+  cada bloco, ajusta tamanho (P/M/G) e fixa favoritos no topo (📌). Tudo
+  salvo no navegador. Perfis prontos: *Visão chefia*, *Minha operação*,
+  *Apresentação* e *Restaurar padrão*.
+- **Alertas automáticos**: variações relevantes vs. mês anterior (SLA,
+  volume, nota e cliente que dobrou chamados), calculadas dos dados.
+- **SLA por classe A/B/C**: média e semáforo por classe contra a meta.
+- **Previsão de fechamento**: no mês corrente, projeção pelo ritmo diário
+  (premissa exibida na tela).
+- **Anotação do mês**: texto livre por mês (mutirão, feriado…), salvo no
+  navegador e exibido ao selecionar o mês.
+- **Link da reunião**: botão copia um link com filtros + layout; quem abrir
+  vê a mesma tela.
+- **Modo TV**: tela cheia alternando os blocos visíveis a cada 8s, com
+  pausar/retomar e sair (Esc).
+- **Após importar**, um aviso mostra o que mudou (registros novos e
+  variação de KPIs).
+- *Comparação com o time* está preparada, mas só aparece se os dados
+  trouxerem responsável/atendente/equipe (a base atual não traz).
 
 ## Testes
 
@@ -107,13 +127,13 @@ node tests/run-tests.js
 Sem dependências. Cobre o parser XLSX (ZIP com/sem compressão, strings
 compartilhadas, entidades XML), normalização Jira/Multi, deduplicação,
 datas, durações/SLA e escape de HTML. Deve terminar com
-`18 passaram, 0 falharam` e código de saída 0.
+`22 passaram, 0 falharam` e código de saída 0.
 
 ## Publicar com segurança
 
 1. Decida sobre o `data.js` (ver alerta acima) — para link público, **sem ele**.
 2. Suba apenas os arquivos do painel (`index.html`, `styles.css`,
-   `script.js`, `melhorias.js`, `excel-import.js` e, se for o caso, `data.js`).
+   `script.js`, `melhorias.js`, `excel-import.js`, `personalizacao.js` e, se for o caso, `data.js`).
 3. Qualquer hospedagem estática serve (GitHub Pages, servidor interno,
    pasta compartilhada). Não há backend nem segredos no código.
 4. Lembre que dados importados vivem no navegador de cada pessoa — não são

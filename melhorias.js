@@ -514,6 +514,11 @@ function _sincronizarUrl() {
     if (e.origem !== 'todos') params.set('origem', e.origem);
     [['jc', e.jc], ['jt', e.jt], ['jp', e.jp], ['mc', e.mc], ['mm', e.mm], ['mn', e.mn]]
       .forEach(([k, v]) => { if (v && v !== 'all') params.set(k, v); });
+    // Preserva layout/reuniao do link compartilhável (personalizacao.js)
+    try {
+      const atuais = new URLSearchParams(location.search);
+      ['layout', 'reuniao'].forEach(k => { if (atuais.get(k)) params.set(k, atuais.get(k)); });
+    } catch (e2) { /* segue sem */ }
     const qs = params.toString();
     history.replaceState(null, '', qs ? `${location.pathname}?${qs}` : location.pathname);
   } catch (err) { /* file:// ou URL restrita: segue sem sincronizar */ }
