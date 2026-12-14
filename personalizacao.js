@@ -77,8 +77,23 @@ function _decodificarLayout(s) {
     return (obj && typeof obj === 'object') ? obj : null;
   } catch (e) { return null; }
 }
+/* Migração do layout salvo (v1 -> v2): os blocos novos nasciam em
+   faixas de largura total; na v2 eles são cards compactos em grade.
+   Preserva ordem/oculto/fixado e tamanhos P/M; só desfaz o tamanho
+   'g' dos blocos novos (que os mantinha em faixa gigante) e marca
+   a versão. Layout já v2 volta intacto. */
+const _BLOCOS_NOVOS = ['alertas', 'previsao', 'sla-classes', 'anotacao-mes', 'equipe'];
+function _migrarLayout(obj) {
+  const layout = (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+  if (layout.__versao >= 2) return layout;
+  _BLOCOS_NOVOS.forEach(id => {
+    if (layout[id] && layout[id].tamanho === 'g') delete layout[id].tamanho;
+  });
+  layout.__versao = 2;
+  return layout;
+}
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { _pctVariacao, _semaforoClasse, _previsaoMes, _gerarAlertas, _codificarLayout, _decodificarLayout };
+  module.exports = { _pctVariacao, _semaforoClasse, _previsaoMes, _gerarAlertas, _codificarLayout, _decodificarLayout, _migrarLayout };
 }
 
 /* ---------- Daqui pra baixo: só navegador ---------- */
@@ -120,7 +135,7 @@ const blocoEl = b => b.canvas ? document.getElementById(b.canvas)?.closest('.pan
                                : document.querySelector(b.sel);
 
 let layout = {};
-try { layout = JSON.parse(lsGet(LS_LAYOUT, '{}')) || {}; } catch (e) { layout = {}; }
+try { layout = _migrarLayout(JSON.parse(lsGet(LS_LAYOUT, '{}'))); } catch (e) { layout = _migrarLayout({}); }
 const cfg = id => layout[id] || (layout[id] = {});
 const salvarLayout = () => lsSet(LS_LAYOUT, JSON.stringify(layout));
 
@@ -136,7 +151,15 @@ function criarSecoes() {
     kpiRow.after(s);
     return corpo;
   };
-  mk('equipePanel', 'Você vs. média do time').id = 'equipeCorpo';
+  const equipeCorpo = mk('equipePanel', 'Você vs. média do time');
+  equipeCorpo.id = 'equipeCorpo';
+  // Nasce oculto: só aparece se os dados tiverem responsável/equipe
+  // (ou no modo edição, para ele saber que o bloco existe).
+  const equipePanel = $('equipePanel');
+  equipePanel.classList.add('bloco-sem-dados');
+  equipePanel.dataset.semDados = '1';
+  equipePanel.hidden = true;
+  equipePanel.style.display = 'none';
   mk('anotacaoPanel', 'Anotação do mês').id = 'anotacaoCorpo';
   mk('slaClassesPanel', 'SLA por classe (meta)').id = 'slaClassesCorpo';
   mk('previsaoPanel', 'Previsão de fechamento do mês').id = 'previsaoCorpo';
@@ -233,9 +256,17 @@ function renderListaPersonalizar() {
 }
 function redesenhar() { try { renderDashboard(_currentJira, _currentMulti); } catch (e) {} }
 
+function atualizarVisibilidadeEquipe() {
+  const painel = $('equipePanel'); if (!painel) return;
+  const semDados = painel.dataset.semDados === '1';
+  const esconder = semDados && !modoEdicao;
+  painel.hidden = esconder;
+  painel.style.display = esconder ? 'none' : '';
+}
 function alternarModoEdicao() {
   modoEdicao = !modoEdicao;
   document.body.classList.toggle('modo-edicao', modoEdicao);
+  atualizarVisibilidadeEquipe();
   const btn = $('btnModoEdicao');
   if (btn) btn.textContent = modoEdicao ? '✓ Concluir edição' : '✥ Editar layout (arrastar)';
   BLOCOS.forEach(b => {
@@ -288,7 +319,7 @@ const PERFIS = {
   apresentacao: { ocultar: ['jira-tabela', 'multi-tabela', 'anotacao-mes', 'sla-classes'], fixar: ['kpi-jira-total', 'kpi-concluidos', 'kpi-multi-total', 'kpi-nota'] },
 };
 function aplicarPerfil(nome) {
-  if (nome === 'padrao') { layout = {}; }
+  if (nome === 'padrao') { layout = _migrarLayout({}); }
   else {
     const p = PERFIS[nome]; if (!p) return;
     BLOCOS.forEach(b => {
@@ -355,14 +386,25 @@ function renderInteligencia(jira, multi) {
     ['A', 'B', 'C'].forEach(classe => {
       const itens = jira.filter(t => (t.classe || '').toUpperCase() === classe && typeof t.sla === 'number');
       const media = itens.length ? itens.reduce((a, t) => a + t.sla, 0) / itens.length : null;
-      const linha = document.createElement('p');
-      linha.className = 'sla-classe-linha';
+      const estado = _semaforoClasse(media, metaH * 60);
+      const linha = document.createElement('div');
+      linha.className = 'sla-classe-linha is-' + estado;
+      const topo = document.createElement('div'); topo.className = 'sla-classe-topo';
       const dot = document.createElement('span');
-      dot.className = 'sla-semaforo is-' + _semaforoClasse(media, metaH * 60);
-      const txt = document.createElement('span');
-      txt.textContent = `Classe ${classe}: ` + (media == null ? 'sem dados no período'
-        : `média ${formatMinutesAsDuration(media)} (${itens.length} chamados) · meta ${metaH}h`);
-      linha.append(dot, txt);
+      dot.className = 'sla-classe-dot is-' + estado;
+      dot.setAttribute('aria-hidden', 'true');
+      const nome = document.createElement('span');
+      nome.className = 'sla-classe-nome'; nome.textContent = 'Classe ' + classe;
+      const selo = document.createElement('span');
+      selo.className = 'sla-classe-selo is-' + estado;
+      selo.textContent = { verde: 'dentro da meta', amarelo: 'atenção', vermelho: 'acima da meta', 'sem-dados': 'sem dados' }[estado];
+      topo.append(dot, nome, selo);
+      const valor = document.createElement('div'); valor.className = 'sla-classe-valor';
+      valor.textContent = media == null ? '—' : formatMinutesAsDuration(media);
+      const detalhe = document.createElement('div'); detalhe.className = 'sla-classe-detalhe';
+      detalhe.textContent = media == null ? 'sem dados no período'
+        : `média · ${itens.length} chamado${itens.length === 1 ? '' : 's'} · meta ${metaH}h`;
+      linha.append(topo, valor, detalhe);
       classesCorpo.appendChild(linha);
     });
   }
@@ -373,12 +415,12 @@ function renderInteligencia(jira, multi) {
     const campo = campos.find(c => jira.some(t => t[c]) || multi.some(m => m[c]));
     const painel = $('equipePanel');
     if (!campo) {
-      if (painel) painel.classList.add('bloco-sem-dados');
+      if (painel) { painel.classList.add('bloco-sem-dados'); painel.dataset.semDados = '1'; }
       equipeCorpo.textContent = 'Os dados atuais não trazem responsável/equipe, então não dá para comparar com a média do time. Se uma importação futura trouxer essa coluna, este bloco passa a funcionar sozinho.';
       const nota = $('persNotaEquipe');
       if (nota) nota.textContent = '“Comparação com o time” está preparada, mas oculta: os dados não têm responsável/equipe.';
     } else {
-      if (painel) painel.classList.remove('bloco-sem-dados');
+      if (painel) { painel.classList.remove('bloco-sem-dados'); painel.dataset.semDados = '0'; }
       const porPessoa = {};
       jira.forEach(t => { const n = t[campo] || '—'; (porPessoa[n] = porPessoa[n] || []).push(t); });
       const nomes = Object.keys(porPessoa);
@@ -388,6 +430,7 @@ function renderInteligencia(jira, multi) {
       ).join(' · ');
     }
   }
+  atualizarVisibilidadeEquipe();
   renderAnotacao();
 }
 function renderAnotacao() {
@@ -397,7 +440,7 @@ function renderAnotacao() {
   corpo.textContent = '';
   if (!ms) { corpo.textContent = 'Selecione um mês para anotar (ex.: mutirão, feriado, sistema fora).'; return; }
   const ta = document.createElement('textarea');
-  ta.className = 'anotacao-texto'; ta.rows = 2;
+  ta.className = 'anotacao-texto'; ta.rows = 3;
   ta.placeholder = `Anotação de ${labelMes(ms.chave)} — ex.: mutirão, feriado, sistema fora…`;
   ta.value = notas[ms.chave] || '';
   ta.setAttribute('aria-label', 'Anotação do mês');
@@ -459,7 +502,7 @@ function aplicarLayoutDaUrl() {
     if (!cod) return false;
     const obj = _decodificarLayout(cod);
     if (!obj) return false;
-    layout = obj; salvarLayout();
+    layout = _migrarLayout(obj); salvarLayout();
     return true;
   } catch (e) { return false; }
 }
@@ -507,9 +550,119 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && tvTimer) pararModoTv();
 });
 
+
+/* ===== Página de Configurações =====
+   Move para uma página própria tudo que é configuração (exportar,
+   filtros salvos, personalizar blocos, meta de SLA, tema, link da
+   reunião, Modo TV). A barra lateral fica só com o uso diário:
+   período, origem, comparação, importar + acesso às Configurações.
+   Os nós são MOVIDOS (não recriados), então listeners e valores
+   salvos continuam exatamente como estavam. */
+function montarConfiguracoes() {
+  const main = $('mainContent');
+  const sidebar = document.querySelector('.sidebar-inner');
+  if (!main || !sidebar || $('configuracoesPage')) return;
+
+  const page = document.createElement('section');
+  page.id = 'configuracoesPage';
+  page.className = 'config-page';
+  page.hidden = true;
+  page.setAttribute('aria-label', 'Configurações do dashboard');
+  page.innerHTML =
+    '<div class="config-cabecalho">' +
+      '<button type="button" id="btnVoltarDashboard" class="btn-aplicar">← Voltar ao dashboard</button>' +
+      '<div><h2>Configurações</h2>' +
+      '<p>Exportação, aparência, meta de SLA, filtros salvos e personalização dos blocos. ' +
+      'Tudo continua salvo neste navegador, como antes.</p></div>' +
+    '</div>' +
+    '<div class="config-grade" id="configGrade"></div>';
+  main.after(page);
+  const grade = page.querySelector('#configGrade');
+
+  const cartao = (titulo, descricao) => {
+    const c = document.createElement('section');
+    c.className = 'config-cartao';
+    const h = document.createElement('h3'); h.textContent = titulo; c.appendChild(h);
+    if (descricao) {
+      const p = document.createElement('p'); p.className = 'config-descricao';
+      p.textContent = descricao; c.appendChild(p);
+    }
+    grade.appendChild(c);
+    return c;
+  };
+  const moverSecao = (elemento, titulo, descricao) => {
+    const secao = elemento?.closest('.sidebar-section');
+    if (!secao) return;
+    const c = cartao(titulo, descricao);
+    secao.querySelector(':scope > .sidebar-section-label')?.remove();
+    c.appendChild(secao);
+  };
+
+  // Aparência: tema (botão sai da topbar e vem pra cá)
+  const btnTema = $('btnTema');
+  if (btnTema) {
+    const c = cartao('Aparência', 'Tema claro ou escuro do painel. A escolha fica salva.');
+    const linha = document.createElement('div'); linha.className = 'config-linha';
+    const rotulo = document.createElement('span'); rotulo.textContent = 'Tema claro/escuro';
+    btnTema.classList.add('config-tema-btn');
+    linha.append(rotulo, btnTema);
+    c.appendChild(linha);
+  }
+  // Meta de SLA (campo sai do painel de SLA)
+  const metaCampo = document.querySelector('.sla-meta-campo');
+  if (metaCampo) {
+    const c = cartao('Meta de SLA', 'Meta em horas usada no semáforo do SLA médio e no SLA por classe A/B/C. Fica salva.');
+    metaCampo.classList.add('config-meta-campo');
+    c.appendChild(metaCampo);
+  }
+  // Exportar + filtros salvos (seções que já existiam na barra lateral)
+  moverSecao($('btnExportarJira'), 'Exportar arquivos',
+    'CSV do Jira e do Multi360 do período filtrado, ou imprimir/salvar em PDF.');
+  moverSecao($('btnSalvarFiltro'), 'Filtros salvos',
+    'Guarde combinações de filtros e reaplique quando quiser.');
+  // Personalizar painel (blocos, tamanhos, favoritos, perfis, editar
+  // layout, link da reunião, Modo TV)
+  moverSecao($('personalizarSecao'), 'Personalizar painel',
+    'Quais blocos aparecem, tamanho, favoritos, perfis prontos, arrastar para reordenar, link da reunião e Modo TV.');
+
+  // Acesso na barra lateral (limpa: só uso diário + Configurações)
+  const acesso = document.createElement('div');
+  acesso.className = 'sidebar-section config-acesso';
+  const btnAbrir = document.createElement('button');
+  btnAbrir.type = 'button'; btnAbrir.id = 'btnAbrirConfiguracoes';
+  btnAbrir.className = 'btn-aplicar btn-aplicar--full';
+  btnAbrir.textContent = '⚙ Configurações';
+  acesso.appendChild(btnAbrir);
+  sidebar.appendChild(acesso);
+
+  const abrir = () => {
+    page.hidden = false;
+    main.hidden = true;
+    document.body.classList.add('em-configuracoes');
+    window.scrollTo({ top: 0 });
+  };
+  const fechar = () => {
+    page.hidden = true;
+    main.hidden = false;
+    document.body.classList.remove('em-configuracoes');
+    redesenhar();
+  };
+  btnAbrir.addEventListener('click', abrir);
+  page.querySelector('#btnVoltarDashboard').addEventListener('click', fechar);
+  // Ações que precisam do dashboard visível voltam pra ele antes:
+  // editar layout (arrastar), Modo TV e perfil Apresentação.
+  $('btnModoEdicao')?.addEventListener('click', () => { if (modoEdicao) fechar(); });
+  $('btnModoTv')?.addEventListener('click', fechar);
+  page.querySelectorAll('.pers-perfis button').forEach(b => {
+    if (b.textContent === 'Apresentação') b.addEventListener('click', fechar);
+  });
+}
+
 /* ===== Integração ===== */
 criarSecoes();
+salvarLayout(); // grava a migração v2 do layout salvo, se houve
 montarPersonalizar();
+montarConfiguracoes();
 aplicarLayoutDaUrl();
 aplicarLayout();
 renderListaPersonalizar();

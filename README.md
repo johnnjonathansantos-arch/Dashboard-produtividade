@@ -91,13 +91,18 @@ Duas formas:
 - **Ranking de clientes**: top 10 do período cruzando Jira + Multi360, por
   volume ou por tempo consumido (soma de SLA + duração dos atendimentos).
 - **Comparação mensal**: barra lateral → *Comparação* (ano + meses).
-- **Exportar**: barra lateral → *Exportar período filtrado*: CSV do Jira e
+- **Exportar**: *Configurações* → *Exportar arquivos*: CSV do Jira e
   do Multi360 (separador `;`, abre direto no Excel) e **Imprimir / salvar
   PDF** com layout limpo de impressão.
 - **Modo apresentação** (botão ⛶ no topo): tela cheia só com KPIs, SLA e
   gráficos — para reunião. `Esc` ou o botão flutuante sai.
-- **Tema claro/escuro** (botão 🌙/☀️ no topo): a escolha fica salva.
-- **Personalizar painel** (barra lateral): botão *Editar layout* liga o modo
+- **Tema claro/escuro** (em *Configurações* → *Aparência*): a escolha fica salva.
+- **Configurações** (botão ⚙ no fim da barra lateral): página própria com
+  exportação (CSV/PDF), aparência/tema, meta de SLA, filtros salvos e a
+  personalização do painel. A barra lateral fica só com o uso diário
+  (período, origem, comparação e importar). *Editar layout*, *Modo TV* e
+  o perfil *Apresentação* voltam automaticamente ao dashboard.
+- **Personalizar painel** (em *Configurações*): botão *Editar layout* liga o modo
   de arrastar blocos pela alça (mouse e toque); a lista abaixo mostra/oculta
   cada bloco, ajusta tamanho (P/M/G) e fixa favoritos no topo (📌). Tudo
   salvo no navegador. Perfis prontos: *Visão chefia*, *Minha operação*,
@@ -116,7 +121,12 @@ Duas formas:
 - **Após importar**, um aviso mostra o que mudou (registros novos e
   variação de KPIs).
 - *Comparação com o time* está preparada, mas só aparece se os dados
-  trouxerem responsável/atendente/equipe (a base atual não traz).
+  trouxerem responsável/atendente/equipe (a base atual não traz); fora do
+  modo *Editar layout* ela fica oculta.
+- Os blocos novos (alertas, previsão, SLA por classe e anotação) são
+  cards compactos em grade: 2 por linha no desktop, 1 no celular. O
+  layout salvo em versões anteriores é migrado automaticamente (v2),
+  preservando ordem/visibilidade/fixados.
 
 ## Testes
 
@@ -127,7 +137,7 @@ node tests/run-tests.js
 Sem dependências. Cobre o parser XLSX (ZIP com/sem compressão, strings
 compartilhadas, entidades XML), normalização Jira/Multi, deduplicação,
 datas, durações/SLA e escape de HTML. Deve terminar com
-`22 passaram, 0 falharam` e código de saída 0.
+`23 passaram, 0 falharam` e código de saída 0.
 
 ## Publicar com segurança
 
